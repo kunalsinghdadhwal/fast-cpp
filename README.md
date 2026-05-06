@@ -26,6 +26,11 @@ This project demonstrates low-latency, high-performance system design in C++ for
   - Supports latency-aware backtest timestamps before risk checks
 - **Risk Layer** (`src/risk.h`):
   - Enforces kill switch, max position, per-symbol position, max order size, max notional, and stale-data rejection
+- **Order Gateway Simulator** (`src/order_gateway.h`):
+  - Simulates NewOrder, Ack, PartialFill, Fill, Cancel, Reject, and Replace lifecycle events
+  - Models exchange latency and deterministic queue position
+- **Latency Metrics** (`src/latency_metrics.h`):
+  - Reports min, mean, p50, p95, p99, p999, and max for feed, queue, strategy-decision, order-send, and exchange-ACK latency
 - **Lock-Free Queue** (`src/lock_free_queue.h`):
   - Single-producer, single-consumer lock-free queue
   - Batch operations for throughput
@@ -61,6 +66,8 @@ low-latency-cpp/
 │   ├── market_data.h
 │   ├── memory_pool.h
 │   ├── order_book.h
+│   ├── order_gateway.h
+│   ├── latency_metrics.h
 │   ├── risk.h
 │   ├── strategy.h
 │   ├── thread_affinity.cpp
@@ -85,15 +92,17 @@ make
 ./build/hft_system data/mock_market_data.csv max
 ./build/hft_system data/mock_market_data.csv fixed 100000
 ./build/hft_system data/mock_market_data.csv realtime
+./build/hft_system data/mock_market_data.csv max 100000 verbose
 ```
 - Replays CSV market data through the SPSC queue
 - Logs output to `hft_system.log`
+- `verbose` enables sampled gateway lifecycle logging without changing default hot-path behavior
 
 ## Benchmarking
 ```bash
 ./build/benchmark
 ```
-- Compares lock-free queue, memory pool, mutex queue, and standard allocation
+- Compares mutex queue, current SPSC ring, Boost SPSC if installed, MoodyCamel if installed, bounded MPSC ring, memory pool, and standard allocation
 
 ## Further Improvements
 - **Error Handling & Robustness:**
