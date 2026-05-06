@@ -1,6 +1,7 @@
 #pragma once
 
 #include "feature_engine.h"
+#include "order_gateway.h"
 #include "order_book.h"
 #include "risk.h"
 #include "types.h"
@@ -48,17 +49,18 @@ public:
         const SymbolKey& symbol,
         const MarketData& data,
         const LimitOrderBook& book,
-        const MarketFeatures& features) const {
+        const MarketFeatures& features,
+        uint64_t decision_ts_ns) const {
         OrderBatch batch{};
         if (!features.valid) return batch;
 
         const BookMetrics metrics = book.metrics();
         if (!metrics.valid) return batch;
 
-        addMarketMaking(symbol, data, metrics, batch);
-        addMomentum(symbol, data, metrics, features, batch);
-        addMeanReversion(symbol, data, metrics, features, batch);
-        addImbalance(symbol, data, metrics, features, batch);
+        addMarketMaking(symbol, data, metrics, decision_ts_ns, batch);
+        addMomentum(symbol, data, metrics, features, decision_ts_ns, batch);
+        addMeanReversion(symbol, data, metrics, features, decision_ts_ns, batch);
+        addImbalance(symbol, data, metrics, features, decision_ts_ns, batch);
         return batch;
     }
 
@@ -71,13 +73,14 @@ private:
         const SymbolKey& symbol,
         const MarketData& data,
         const BookMetrics& metrics,
+        uint64_t decision_ts_ns,
         OrderBatch& batch) const {
         if (metrics.spread < config_.market_making_min_spread) return;
 
         batch.add(makeOrder(symbol, StrategyId::MarketMaking, OrderStyle::Passive,
-            Side::Buy, metrics.best_bid, config_.base_order_quantity, data));
+            Side::Buy, metrics.best_bid, config_.base_order_quantity, data, decision_ts_ns));
         batch.add(makeOrder(symbol, StrategyId::MarketMaking, OrderStyle::Passive,
-            Side::Sell, metrics.best_ask, config_.base_order_quantity, data));
+            Side::Sell, metrics.best_ask, config_.base_order_quantity, data, decision_ts_ns));
     }
 
     void addMomentum(
@@ -85,13 +88,14 @@ private:
         const MarketData& data,
         const BookMetrics& metrics,
         const MarketFeatures& features,
+        uint64_t decision_ts_ns,
         OrderBatch& batch) const {
         if (features.return_n_ticks > config_.momentum_return_threshold) {
             batch.add(makeOrder(symbol, StrategyId::Momentum, OrderStyle::Aggressive,
-                Side::Buy, metrics.best_ask, config_.base_order_quantity, data));
+                Side::Buy, metrics.best_ask, config_.base_order_quantity, data, decision_ts_ns));
         } else if (features.return_n_ticks < -config_.momentum_return_threshold) {
             batch.add(makeOrder(symbol, StrategyId::Momentum, OrderStyle::Aggressive,
-                Side::Sell, metrics.best_bid, config_.base_order_quantity, data));
+                Side::Sell, metrics.best_bid, config_.base_order_quantity, data, decision_ts_ns));
         }
     }
 
@@ -100,6 +104,7 @@ private:
         const MarketData& data,
         const BookMetrics& metrics,
         const MarketFeatures& features,
+        uint64_t decision_ts_ns,
         OrderBatch& batch) const {
         if (features.rolling_vwap <= 0.0) return;
 
@@ -107,10 +112,10 @@ private:
         const double deviation = features.mid - features.rolling_vwap;
         if (deviation > threshold) {
             batch.add(makeOrder(symbol, StrategyId::MeanReversion, OrderStyle::Aggressive,
-                Side::Sell, metrics.best_bid, config_.base_order_quantity, data));
+                Side::Sell, metrics.best_bid, config_.base_order_quantity, data, decision_ts_ns));
         } else if (deviation < -threshold) {
             batch.add(makeOrder(symbol, StrategyId::MeanReversion, OrderStyle::Aggressive,
-                Side::Buy, metrics.best_ask, config_.base_order_quantity, data));
+                Side::Buy, metrics.best_ask, config_.base_order_quantity, data, decision_ts_ns));
         }
     }
 
@@ -119,13 +124,14 @@ private:
         const MarketData& data,
         const BookMetrics& metrics,
         const MarketFeatures& features,
+        uint64_t decision_ts_ns,
         OrderBatch& batch) const {
         if (features.imbalance > config_.imbalance_threshold) {
             batch.add(makeOrder(symbol, StrategyId::Imbalance, OrderStyle::Aggressive,
-                Side::Buy, metrics.best_ask, config_.base_order_quantity, data));
+                Side::Buy, metrics.best_ask, config_.base_order_quantity, data, decision_ts_ns));
         } else if (features.imbalance < -config_.imbalance_threshold) {
             batch.add(makeOrder(symbol, StrategyId::Imbalance, OrderStyle::Aggressive,
-                Side::Sell, metrics.best_bid, config_.base_order_quantity, data));
+                Side::Sell, metrics.best_bid, config_.base_order_quantity, data, decision_ts_ns));
         }
     }
 
@@ -136,7 +142,8 @@ private:
         Side side,
         int64_t price,
         int32_t quantity,
-        const MarketData& data) const {
+        const MarketData& data,
+        uint64_t decision_ts_ns) const {
         OrderIntent order{};
         order.symbol = symbol;
         order.strategy = strategy;
@@ -144,7 +151,8 @@ private:
         order.side = side;
         order.price = price;
         order.quantity = quantity;
-        order.decision_ts_ns = data.ts_recv_ns;
+        order.decision_ts_ns = decision_ts_ns;
+        order.order_send_ts_ns = decision_ts_ns + config_.simulated_latency_ns;
         order.effective_ts_ns = config_.latency_aware_backtest
             ? data.ts_recv_ns + config_.simulated_latency_ns
             : data.ts_recv_ns;
@@ -156,23 +164,26 @@ private:
 
 class StrategySandbox {
 public:
-    StrategySandbox(StrategyConfig strategy_config = {}, RiskConfig risk_config = {})
-        : strategy_(strategy_config), risk_(risk_config) {}
+    StrategySandbox(StrategyConfig strategy_config = {}, RiskConfig risk_config = {}, GatewayConfig gateway_config = {})
+        : strategy_(strategy_config), risk_(risk_config), gateway_(gateway_config) {}
 
     void onFeatures(
         const SymbolKey& symbol,
         const MarketData& data,
         const LimitOrderBook& book,
-        const MarketFeatures& features) {
-        const OrderBatch batch = strategy_.generate(symbol, data, book, features);
+        const MarketFeatures& features,
+        uint64_t decision_ts_ns) {
+        const OrderBatch batch = strategy_.generate(symbol, data, book, features, decision_ts_ns);
         for (size_t i = 0; i < batch.count; ++i) {
             const OrderIntent& order = batch.orders[i];
             recordGenerated(order.strategy);
             const RiskRejectReason reject = risk_.submit(order, data);
             if (reject == RiskRejectReason::None) {
                 ++stats_.accepted;
+                gateway_.submitAccepted(order);
             } else {
                 ++stats_.rejected;
+                gateway_.submitRejected(order);
             }
         }
     }
@@ -183,6 +194,18 @@ public:
 
     [[nodiscard]] const RiskStats& riskStats() const {
         return risk_.stats();
+    }
+
+    [[nodiscard]] const GatewayStats& gatewayStats() const {
+        return gateway_.stats();
+    }
+
+    [[nodiscard]] LatencySummary orderSendLatency() const {
+        return gateway_.orderSendLatency();
+    }
+
+    [[nodiscard]] LatencySummary exchangeAckLatency() const {
+        return gateway_.exchangeAckLatency();
     }
 
 private:
@@ -206,5 +229,6 @@ private:
 
     StrategyEngine strategy_;
     RiskManager risk_;
+    OrderGatewaySimulator gateway_;
     StrategyStats stats_{};
 };

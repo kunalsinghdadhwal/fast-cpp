@@ -14,7 +14,7 @@ ReplayMode parseMode(const std::string& value) {
 
 void printUsage(const char* program) {
     std::cout << "Usage: " << program
-              << " [path=data/mock_market_data.csv] [mode=max|fixed|realtime] [fixed_rate_per_sec]\n";
+              << " [path=data/mock_market_data.csv] [mode=max|fixed|realtime] [fixed_rate_per_sec] [verbose]\n";
 }
 
 } // namespace
@@ -29,6 +29,7 @@ int main(int argc, char** argv) {
     if (argc > 1) config.path = argv[1];
     if (argc > 2) config.mode = parseMode(argv[2]);
     if (argc > 3) config.fixed_rate_per_sec = std::stoull(argv[3]);
+    if (argc > 4 && std::strcmp(argv[4], "verbose") == 0) config.verbose = true;
 
     std::cout << "Starting market data replay\n";
     MarketDataParser parser(config);
@@ -58,6 +59,19 @@ int main(int argc, char** argv) {
               << " stale_rejects=" << stats.stale_rejects
               << " position_rejects=" << stats.position_rejects
               << " net_position=" << stats.net_position
+              << " gateway_new=" << stats.gateway_new_orders
+              << " gateway_ack=" << stats.gateway_acks
+              << " gateway_partial=" << stats.gateway_partial_fills
+              << " gateway_fill=" << stats.gateway_fills
+              << " gateway_cancel=" << stats.gateway_cancels
+              << " gateway_reject=" << stats.gateway_rejects
+              << " gateway_replace=" << stats.gateway_replaces
+              << " gateway_max_qpos=" << stats.gateway_max_queue_position
               << "\n";
+    std::cout << formatLatencySummary("feed_latency_ns", stats.feed_latency) << "\n"
+              << formatLatencySummary("queue_latency_ns", stats.queue_latency) << "\n"
+              << formatLatencySummary("strategy_decision_latency_ns", stats.strategy_decision_latency) << "\n"
+              << formatLatencySummary("order_send_latency_ns", stats.order_send_latency) << "\n"
+              << formatLatencySummary("exchange_ack_latency_ns", stats.exchange_ack_latency) << "\n";
     return 0;
 }

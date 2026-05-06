@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lock_free_queue.h"
+#include "latency_metrics.h"
 #include "memory_pool.h"
 #include "types.h"
 #include <atomic>
@@ -27,6 +28,19 @@ struct ReplayStats {
     uint64_t stale_rejects = 0;
     uint64_t position_rejects = 0;
     int64_t net_position = 0;
+    uint64_t gateway_new_orders = 0;
+    uint64_t gateway_acks = 0;
+    uint64_t gateway_partial_fills = 0;
+    uint64_t gateway_fills = 0;
+    uint64_t gateway_cancels = 0;
+    uint64_t gateway_rejects = 0;
+    uint64_t gateway_replaces = 0;
+    uint64_t gateway_max_queue_position = 0;
+    LatencySummary feed_latency;
+    LatencySummary queue_latency;
+    LatencySummary strategy_decision_latency;
+    LatencySummary order_send_latency;
+    LatencySummary exchange_ack_latency;
 };
 
 class MarketDataParser {
@@ -72,4 +86,17 @@ private:
     std::atomic<uint64_t> stale_rejects;
     std::atomic<uint64_t> position_rejects;
     std::atomic<int64_t> net_position;
+    std::atomic<uint64_t> gateway_new_orders;
+    std::atomic<uint64_t> gateway_acks;
+    std::atomic<uint64_t> gateway_partial_fills;
+    std::atomic<uint64_t> gateway_fills;
+    std::atomic<uint64_t> gateway_cancels;
+    std::atomic<uint64_t> gateway_rejects;
+    std::atomic<uint64_t> gateway_replaces;
+    std::atomic<uint64_t> gateway_max_queue_position;
+    LatencySummary feed_latency_summary;
+    LatencySummary queue_latency_summary;
+    LatencySummary strategy_decision_latency_summary;
+    LatencySummary order_send_latency_summary;
+    LatencySummary exchange_ack_latency_summary;
 };

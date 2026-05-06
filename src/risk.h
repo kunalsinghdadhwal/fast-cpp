@@ -35,6 +35,7 @@ struct OrderIntent {
     int64_t price = 0;
     int32_t quantity = 0;
     uint64_t decision_ts_ns = 0;
+    uint64_t order_send_ts_ns = 0;
     uint64_t effective_ts_ns = 0;
 };
 

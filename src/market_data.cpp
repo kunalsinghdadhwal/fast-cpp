@@ -18,6 +18,11 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+uint64_t steadyNowNs() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
+}
+
 struct CsvFields {
     std::array<std::string_view, 16> values{};
     size_t count = 0;
@@ -190,7 +195,15 @@ MarketDataParser::MarketDataParser(ReplayConfig config)
       imbalance_orders(0),
       stale_rejects(0),
       position_rejects(0),
-      net_position(0) {}
+      net_position(0),
+      gateway_new_orders(0),
+      gateway_acks(0),
+      gateway_partial_fills(0),
+      gateway_fills(0),
+      gateway_cancels(0),
+      gateway_rejects(0),
+      gateway_replaces(0),
+      gateway_max_queue_position(0) {}
 
 MarketDataParser::~MarketDataParser() {
     stop();
@@ -223,28 +236,41 @@ bool MarketDataParser::processNext(MarketData& data) {
 }
 
 ReplayStats MarketDataParser::stats() const {
-    return {
-        parsed.load(std::memory_order_relaxed),
-        pushed.load(std::memory_order_relaxed),
-        processed.load(std::memory_order_relaxed),
-        parse_errors.load(std::memory_order_relaxed),
-        sequence_gaps.load(std::memory_order_relaxed),
-        duplicates.load(std::memory_order_relaxed),
-        out_of_order.load(std::memory_order_relaxed),
-        queue_full_retries.load(std::memory_order_relaxed),
-        book_updates.load(std::memory_order_relaxed),
-        feature_updates.load(std::memory_order_relaxed),
-        strategy_orders.load(std::memory_order_relaxed),
-        strategy_accepted.load(std::memory_order_relaxed),
-        strategy_rejected.load(std::memory_order_relaxed),
-        market_making_orders.load(std::memory_order_relaxed),
-        momentum_orders.load(std::memory_order_relaxed),
-        mean_reversion_orders.load(std::memory_order_relaxed),
-        imbalance_orders.load(std::memory_order_relaxed),
-        stale_rejects.load(std::memory_order_relaxed),
-        position_rejects.load(std::memory_order_relaxed),
-        net_position.load(std::memory_order_relaxed),
-    };
+    ReplayStats result{};
+    result.parsed = parsed.load(std::memory_order_relaxed);
+    result.pushed = pushed.load(std::memory_order_relaxed);
+    result.processed = processed.load(std::memory_order_relaxed);
+    result.parse_errors = parse_errors.load(std::memory_order_relaxed);
+    result.sequence_gaps = sequence_gaps.load(std::memory_order_relaxed);
+    result.duplicates = duplicates.load(std::memory_order_relaxed);
+    result.out_of_order = out_of_order.load(std::memory_order_relaxed);
+    result.queue_full_retries = queue_full_retries.load(std::memory_order_relaxed);
+    result.book_updates = book_updates.load(std::memory_order_relaxed);
+    result.feature_updates = feature_updates.load(std::memory_order_relaxed);
+    result.strategy_orders = strategy_orders.load(std::memory_order_relaxed);
+    result.strategy_accepted = strategy_accepted.load(std::memory_order_relaxed);
+    result.strategy_rejected = strategy_rejected.load(std::memory_order_relaxed);
+    result.market_making_orders = market_making_orders.load(std::memory_order_relaxed);
+    result.momentum_orders = momentum_orders.load(std::memory_order_relaxed);
+    result.mean_reversion_orders = mean_reversion_orders.load(std::memory_order_relaxed);
+    result.imbalance_orders = imbalance_orders.load(std::memory_order_relaxed);
+    result.stale_rejects = stale_rejects.load(std::memory_order_relaxed);
+    result.position_rejects = position_rejects.load(std::memory_order_relaxed);
+    result.net_position = net_position.load(std::memory_order_relaxed);
+    result.gateway_new_orders = gateway_new_orders.load(std::memory_order_relaxed);
+    result.gateway_acks = gateway_acks.load(std::memory_order_relaxed);
+    result.gateway_partial_fills = gateway_partial_fills.load(std::memory_order_relaxed);
+    result.gateway_fills = gateway_fills.load(std::memory_order_relaxed);
+    result.gateway_cancels = gateway_cancels.load(std::memory_order_relaxed);
+    result.gateway_rejects = gateway_rejects.load(std::memory_order_relaxed);
+    result.gateway_replaces = gateway_replaces.load(std::memory_order_relaxed);
+    result.gateway_max_queue_position = gateway_max_queue_position.load(std::memory_order_relaxed);
+    result.feed_latency = feed_latency_summary;
+    result.queue_latency = queue_latency_summary;
+    result.strategy_decision_latency = strategy_decision_latency_summary;
+    result.order_send_latency = order_send_latency_summary;
+    result.exchange_ack_latency = exchange_ack_latency_summary;
+    return result;
 }
 
 void MarketDataParser::replayData() {
@@ -310,6 +336,7 @@ void MarketDataParser::replayData() {
             previous_ts_exchange_ns,
             next_fixed_deadline);
 
+        data.local_enqueue_ns = steadyNowNs();
         while (running.load(std::memory_order_acquire) && !dataQueue.push(data)) {
             queue_full_retries.fetch_add(1, std::memory_order_relaxed);
             std::this_thread::yield();
@@ -348,11 +375,24 @@ void MarketDataParser::processData() {
     StrategyConfig strategy_config{};
     RiskConfig risk_config{};
     risk_config.simulated_latency_ns = strategy_config.simulated_latency_ns;
-    StrategySandbox sandbox(strategy_config, risk_config);
+    GatewayConfig gateway_config{};
+    gateway_config.exchange_latency_ns = strategy_config.simulated_latency_ns;
+    gateway_config.verbose = config_.verbose;
+    StrategySandbox sandbox(strategy_config, risk_config, gateway_config);
+    LatencyHistogram feed_latency;
+    LatencyHistogram queue_latency;
+    LatencyHistogram strategy_decision_latency;
 
     while (running.load(std::memory_order_acquire) || !producerDone.load(std::memory_order_acquire)) {
         MarketData data{};
         if (dataQueue.pop(data)) {
+            data.local_dequeue_ns = steadyNowNs();
+            if (data.ts_recv_ns >= data.ts_exchange_ns) {
+                feed_latency.observe(data.ts_recv_ns - data.ts_exchange_ns);
+            }
+            if (data.local_dequeue_ns >= data.local_enqueue_ns) {
+                queue_latency.observe(data.local_dequeue_ns - data.local_enqueue_ns);
+            }
             const SymbolKey symbol = makeSymbolKey(data.symbol);
             SymbolState& state = symbol_state[symbol];
             state.book.apply(data);
@@ -360,7 +400,9 @@ void MarketDataParser::processData() {
             const MarketFeatures features = state.features.update(data, state.book);
             if (features.valid) {
                 ++local_feature_updates;
-                sandbox.onFeatures(symbol, data, state.book, features);
+                const uint64_t decision_ts_ns = steadyNowNs();
+                strategy_decision_latency.observe(decision_ts_ns - data.local_dequeue_ns);
+                sandbox.onFeatures(symbol, data, state.book, features, decision_ts_ns);
             }
             ++local_processed;
             empty_count = 0;
@@ -378,6 +420,13 @@ void MarketDataParser::processData() {
 
     MarketData data{};
     while (dataQueue.pop(data)) {
+        data.local_dequeue_ns = steadyNowNs();
+        if (data.ts_recv_ns >= data.ts_exchange_ns) {
+            feed_latency.observe(data.ts_recv_ns - data.ts_exchange_ns);
+        }
+        if (data.local_dequeue_ns >= data.local_enqueue_ns) {
+            queue_latency.observe(data.local_dequeue_ns - data.local_enqueue_ns);
+        }
         const SymbolKey symbol = makeSymbolKey(data.symbol);
         SymbolState& state = symbol_state[symbol];
         state.book.apply(data);
@@ -385,13 +434,16 @@ void MarketDataParser::processData() {
         const MarketFeatures features = state.features.update(data, state.book);
         if (features.valid) {
             ++local_feature_updates;
-            sandbox.onFeatures(symbol, data, state.book, features);
+            const uint64_t decision_ts_ns = steadyNowNs();
+            strategy_decision_latency.observe(decision_ts_ns - data.local_dequeue_ns);
+            sandbox.onFeatures(symbol, data, state.book, features, decision_ts_ns);
         }
         ++local_processed;
     }
 
     const StrategyStats strategy_stats = sandbox.stats();
     const RiskStats risk_stats = sandbox.riskStats();
+    const GatewayStats gateway_stats = sandbox.gatewayStats();
     processed.store(local_processed, std::memory_order_relaxed);
     book_updates.store(local_book_updates, std::memory_order_relaxed);
     feature_updates.store(local_feature_updates, std::memory_order_relaxed);
@@ -405,6 +457,19 @@ void MarketDataParser::processData() {
     stale_rejects.store(risk_stats.stale_rejects, std::memory_order_relaxed);
     position_rejects.store(risk_stats.position_rejects + risk_stats.symbol_position_rejects, std::memory_order_relaxed);
     net_position.store(risk_stats.net_position, std::memory_order_relaxed);
+    gateway_new_orders.store(gateway_stats.new_orders, std::memory_order_relaxed);
+    gateway_acks.store(gateway_stats.acked, std::memory_order_relaxed);
+    gateway_partial_fills.store(gateway_stats.partial_fills, std::memory_order_relaxed);
+    gateway_fills.store(gateway_stats.fills, std::memory_order_relaxed);
+    gateway_cancels.store(gateway_stats.cancels, std::memory_order_relaxed);
+    gateway_rejects.store(gateway_stats.rejects, std::memory_order_relaxed);
+    gateway_replaces.store(gateway_stats.replaces, std::memory_order_relaxed);
+    gateway_max_queue_position.store(gateway_stats.max_queue_position, std::memory_order_relaxed);
+    feed_latency_summary = feed_latency.summary();
+    queue_latency_summary = queue_latency.summary();
+    strategy_decision_latency_summary = strategy_decision_latency.summary();
+    order_send_latency_summary = sandbox.orderSendLatency();
+    exchange_ack_latency_summary = sandbox.exchangeAckLatency();
     const auto end = Clock::now();
     const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
     std::ostringstream oss;

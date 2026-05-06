@@ -35,6 +35,7 @@ struct ReplayConfig {
     ReplayMode mode = ReplayMode::MaxSpeed;
     uint64_t fixed_rate_per_sec = 100000;
     size_t queue_capacity = 65536;
+    bool verbose = false;
 };
 
 struct alignas(64) MarketData {
@@ -43,6 +44,8 @@ struct alignas(64) MarketData {
     uint64_t sequence = 0;
     uint64_t order_id = 0;
     uint64_t trade_id = 0;
+    uint64_t local_enqueue_ns = 0;
+    uint64_t local_dequeue_ns = 0;
 
     int64_t price = 0;
     int64_t bid_price = 0;
