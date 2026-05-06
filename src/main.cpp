@@ -46,6 +46,8 @@ int main(int argc, char** argv) {
               << " duplicates=" << stats.duplicates
               << " out_of_order=" << stats.out_of_order
               << " queue_full_retries=" << stats.queue_full_retries
+              << " book_updates=" << stats.book_updates
+              << " feature_updates=" << stats.feature_updates
               << "\n";
     return 0;
 }

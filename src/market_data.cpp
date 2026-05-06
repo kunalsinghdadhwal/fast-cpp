@@ -1,4 +1,5 @@
 #include "market_data.h"
+#include "feature_engine.h"
 #include "logger.h"
 #include "thread_affinity.h"
 #include <algorithm>
@@ -21,23 +22,9 @@ struct CsvFields {
     size_t count = 0;
 };
 
-struct SymbolKey {
-    std::array<char, 16> value{};
-
-    bool operator==(const SymbolKey& other) const {
-        return value == other.value;
-    }
-};
-
-struct SymbolKeyHash {
-    size_t operator()(const SymbolKey& key) const {
-        uint64_t hash = 1469598103934665603ULL;
-        for (char ch : key.value) {
-            hash ^= static_cast<uint8_t>(ch);
-            hash *= 1099511628211ULL;
-        }
-        return static_cast<size_t>(hash);
-    }
+struct SymbolState {
+    LimitOrderBook book;
+    FeatureEngine features;
 };
 
 std::string_view trim(std::string_view value) {
@@ -190,7 +177,9 @@ MarketDataParser::MarketDataParser(ReplayConfig config)
       sequence_gaps(0),
       duplicates(0),
       out_of_order(0),
-      queue_full_retries(0) {}
+      queue_full_retries(0),
+      book_updates(0),
+      feature_updates(0) {}
 
 MarketDataParser::~MarketDataParser() {
     stop();
@@ -232,6 +221,8 @@ ReplayStats MarketDataParser::stats() const {
         duplicates.load(std::memory_order_relaxed),
         out_of_order.load(std::memory_order_relaxed),
         queue_full_retries.load(std::memory_order_relaxed),
+        book_updates.load(std::memory_order_relaxed),
+        feature_updates.load(std::memory_order_relaxed),
     };
 }
 
@@ -327,12 +318,22 @@ void MarketDataParser::processData() {
     }
 
     uint64_t local_processed = 0;
+    uint64_t local_book_updates = 0;
+    uint64_t local_feature_updates = 0;
     size_t empty_count = 0;
     const auto start = Clock::now();
+    std::unordered_map<SymbolKey, SymbolState, SymbolKeyHash> symbol_state;
+    symbol_state.reserve(64);
 
     while (running.load(std::memory_order_acquire) || !producerDone.load(std::memory_order_acquire)) {
         MarketData data{};
         if (dataQueue.pop(data)) {
+            SymbolState& state = symbol_state[makeSymbolKey(data.symbol)];
+            state.book.apply(data);
+            ++local_book_updates;
+            if (state.features.update(data, state.book).valid) {
+                ++local_feature_updates;
+            }
             ++local_processed;
             empty_count = 0;
             continue;
@@ -349,14 +350,23 @@ void MarketDataParser::processData() {
 
     MarketData data{};
     while (dataQueue.pop(data)) {
+        SymbolState& state = symbol_state[makeSymbolKey(data.symbol)];
+        state.book.apply(data);
+        ++local_book_updates;
+        if (state.features.update(data, state.book).valid) {
+            ++local_feature_updates;
+        }
         ++local_processed;
     }
 
     processed.store(local_processed, std::memory_order_relaxed);
+    book_updates.store(local_book_updates, std::memory_order_relaxed);
+    feature_updates.store(local_feature_updates, std::memory_order_relaxed);
     const auto end = Clock::now();
     const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
     std::ostringstream oss;
-    oss << "Consumer processed " << local_processed << " messages in "
+    oss << "Consumer processed " << local_processed << " messages, book_updates="
+        << local_book_updates << ", feature_updates=" << local_feature_updates << " in "
         << micros / 1000.0 << " ms";
     if (micros > 0) {
         oss << ", " << (local_processed * 1000000.0 / micros) << " msg/sec";

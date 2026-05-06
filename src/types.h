@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <array>
 #include <type_traits>
 
 enum class EventType : uint8_t {
@@ -63,3 +64,22 @@ struct alignas(64) MarketData {
 static_assert(alignof(MarketData) == 64);
 static_assert(sizeof(MarketData) == 128);
 static_assert(std::is_trivially_copyable_v<MarketData>);
+
+struct SymbolKey {
+    std::array<char, 16> value{};
+
+    bool operator==(const SymbolKey& other) const {
+        return value == other.value;
+    }
+};
+
+struct SymbolKeyHash {
+    size_t operator()(const SymbolKey& key) const {
+        uint64_t hash = 1469598103934665603ULL;
+        for (char ch : key.value) {
+            hash ^= static_cast<uint8_t>(ch);
+            hash *= 1099511628211ULL;
+        }
+        return static_cast<size_t>(hash);
+    }
+};

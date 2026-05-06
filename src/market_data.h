@@ -15,6 +15,8 @@ struct ReplayStats {
     uint64_t duplicates = 0;
     uint64_t out_of_order = 0;
     uint64_t queue_full_retries = 0;
+    uint64_t book_updates = 0;
+    uint64_t feature_updates = 0;
 };
 
 class MarketDataParser {
@@ -48,4 +50,6 @@ private:
     std::atomic<uint64_t> duplicates;
     std::atomic<uint64_t> out_of_order;
     std::atomic<uint64_t> queue_full_retries;
+    std::atomic<uint64_t> book_updates;
+    std::atomic<uint64_t> feature_updates;
 };

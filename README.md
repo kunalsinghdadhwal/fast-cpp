@@ -14,6 +14,13 @@ This project demonstrates low-latency, high-performance system design in C++ for
   - Sequence gap, duplicate, and out-of-order detection
   - Lock-free queue and memory pool for minimal latency
   - Thread affinity for NUMA optimization
+- **Limit Order Book** (`src/order_book.h`):
+  - Maintains L1/L2/L3 bid and ask levels per symbol
+  - Handles ADD, MODIFY, CANCEL, TRADE, QUOTE, and SNAPSHOT events
+  - Tracks best bid/ask, spread, mid-price, and depth imbalance
+- **Feature Engine** (`src/feature_engine.h`):
+  - Computes microprice, rolling VWAP, rolling volatility, trade intensity, signed volume, and N-tick returns
+  - Uses fixed-size rings for O(1) rolling updates
 - **Lock-Free Queue** (`src/lock_free_queue.h`):
   - Single-producer, single-consumer lock-free queue
   - Batch operations for throughput
@@ -44,9 +51,11 @@ low-latency-cpp/
 │   ├── lock_free_queue.h
 │   ├── logger.h
 │   ├── main.cpp
+│   ├── feature_engine.h
 │   ├── market_data.cpp
 │   ├── market_data.h
 │   ├── memory_pool.h
+│   ├── order_book.h
 │   ├── thread_affinity.cpp
 │   ├── thread_affinity.h
 └───└── types.h
