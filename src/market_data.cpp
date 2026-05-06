@@ -1,0 +1,365 @@
+#include "market_data.h"
+#include "logger.h"
+#include "thread_affinity.h"
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+struct CsvFields {
+    std::array<std::string_view, 16> values{};
+    size_t count = 0;
+};
+
+struct SymbolKey {
+    std::array<char, 16> value{};
+
+    bool operator==(const SymbolKey& other) const {
+        return value == other.value;
+    }
+};
+
+struct SymbolKeyHash {
+    size_t operator()(const SymbolKey& key) const {
+        uint64_t hash = 1469598103934665603ULL;
+        for (char ch : key.value) {
+            hash ^= static_cast<uint8_t>(ch);
+            hash *= 1099511628211ULL;
+        }
+        return static_cast<size_t>(hash);
+    }
+};
+
+std::string_view trim(std::string_view value) {
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t' || value.front() == '\r')) {
+        value.remove_prefix(1);
+    }
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r')) {
+        value.remove_suffix(1);
+    }
+    return value;
+}
+
+CsvFields splitCsvLine(std::string_view line) {
+    CsvFields fields{};
+    size_t start = 0;
+    while (start <= line.size()) {
+        const size_t comma = line.find(',', start);
+        if (comma == std::string_view::npos) {
+            if (fields.count < fields.values.size()) {
+                fields.values[fields.count++] = trim(line.substr(start));
+            }
+            break;
+        }
+        if (fields.count < fields.values.size()) {
+            fields.values[fields.count++] = trim(line.substr(start, comma - start));
+        }
+        start = comma + 1;
+    }
+    return fields;
+}
+
+template <typename T>
+bool parseInteger(std::string_view text, T& out) {
+    text = trim(text);
+    if (text.empty()) return false;
+    T value{};
+    const auto* first = text.data();
+    const auto* last = text.data() + text.size();
+    auto [ptr, ec] = std::from_chars(first, last, value);
+    if (ec != std::errc{} || ptr != last) return false;
+    out = value;
+    return true;
+}
+
+void copyFixed(char* dst, size_t dst_size, std::string_view src) {
+    std::memset(dst, 0, dst_size);
+    const size_t copy_len = std::min(dst_size - 1, src.size());
+    std::memcpy(dst, src.data(), copy_len);
+}
+
+SymbolKey makeSymbolKey(const char* symbol) {
+    SymbolKey key{};
+    std::memcpy(key.value.data(), symbol, key.value.size());
+    return key;
+}
+
+EventType parseEventType(std::string_view value) {
+    if (value == "QUOTE") return EventType::Quote;
+    if (value == "ADD") return EventType::Add;
+    if (value == "MODIFY") return EventType::Modify;
+    if (value == "CANCEL") return EventType::Cancel;
+    if (value == "TRADE") return EventType::Trade;
+    if (value == "SNAPSHOT") return EventType::Snapshot;
+    return EventType::Unknown;
+}
+
+Side parseSide(std::string_view value) {
+    if (value == "NONE") return Side::None;
+    if (value == "BID") return Side::Bid;
+    if (value == "ASK") return Side::Ask;
+    if (value == "BUY") return Side::Buy;
+    if (value == "SELL") return Side::Sell;
+    return Side::Unknown;
+}
+
+uint16_t parseFlags(std::string_view value) {
+    if (value == "REG") return 1u << 0;
+    if (value == "OPEN") return 1u << 1;
+    if (value == "CLOSE") return 1u << 2;
+    if (value == "ODDLOT") return 1u << 3;
+    if (value == "AUCTION") return 1u << 4;
+    if (value == "HALT_RESUME") return 1u << 5;
+    return 0;
+}
+
+bool parseExtendedMarketData(const CsvFields& fields, MarketData& out) {
+    if (fields.count < 16) return false;
+    MarketData data{};
+    if (!parseInteger(fields.values[0], data.ts_exchange_ns)) return false;
+    if (!parseInteger(fields.values[1], data.ts_recv_ns)) return false;
+    copyFixed(data.venue, sizeof(data.venue), fields.values[2]);
+    copyFixed(data.symbol, sizeof(data.symbol), fields.values[3]);
+    if (!parseInteger(fields.values[4], data.sequence)) return false;
+    data.event_type = parseEventType(fields.values[5]);
+    data.side = parseSide(fields.values[6]);
+    if (!parseInteger(fields.values[7], data.order_id)) return false;
+    if (!parseInteger(fields.values[8], data.price)) return false;
+    if (!parseInteger(fields.values[9], data.quantity)) return false;
+    if (!parseInteger(fields.values[10], data.bid_price)) return false;
+    if (!parseInteger(fields.values[11], data.bid_quantity)) return false;
+    if (!parseInteger(fields.values[12], data.ask_price)) return false;
+    if (!parseInteger(fields.values[13], data.ask_quantity)) return false;
+    if (!parseInteger(fields.values[14], data.trade_id)) return false;
+    data.flags = parseFlags(fields.values[15]);
+    out = data;
+    return data.event_type != EventType::Unknown && data.side != Side::Unknown;
+}
+
+bool isHeader(std::string_view line) {
+    return line.find("ts_exchange_ns") != std::string_view::npos ||
+           line.find("symbol") != std::string_view::npos;
+}
+
+void applyReplayPacing(
+    const MarketData& data,
+    ReplayMode mode,
+    uint64_t fixed_rate_per_sec,
+    bool& has_previous_ts,
+    uint64_t& previous_ts_exchange_ns,
+    Clock::time_point& next_fixed_deadline) {
+    if (mode == ReplayMode::MaxSpeed) return;
+
+    if (mode == ReplayMode::Realtime) {
+        if (has_previous_ts && data.ts_exchange_ns > previous_ts_exchange_ns) {
+            const uint64_t delta = std::min<uint64_t>(data.ts_exchange_ns - previous_ts_exchange_ns, 1000000000ULL);
+            std::this_thread::sleep_for(std::chrono::nanoseconds(delta));
+        }
+        previous_ts_exchange_ns = data.ts_exchange_ns;
+        has_previous_ts = true;
+        return;
+    }
+
+    const uint64_t rate = std::max<uint64_t>(1, fixed_rate_per_sec);
+    next_fixed_deadline += std::chrono::nanoseconds(1000000000ULL / rate);
+    std::this_thread::sleep_until(next_fixed_deadline);
+}
+
+} // namespace
+
+MarketDataParser::MarketDataParser(ReplayConfig config)
+    : config_(config),
+      running(false),
+      producerDone(false),
+      pool(config.queue_capacity),
+      dataQueue(config.queue_capacity, pool),
+      parsed(0),
+      pushed(0),
+      processed(0),
+      parse_errors(0),
+      sequence_gaps(0),
+      duplicates(0),
+      out_of_order(0),
+      queue_full_retries(0) {}
+
+MarketDataParser::~MarketDataParser() {
+    stop();
+}
+
+void MarketDataParser::start() {
+    running.store(true, std::memory_order_release);
+    producerDone.store(false, std::memory_order_release);
+    Logger::getInstance().log("Starting market data replay from " + std::string(config_.path), true);
+    producerThread = std::thread(&MarketDataParser::replayData, this);
+    consumerThread = std::thread(&MarketDataParser::processData, this);
+}
+
+void MarketDataParser::stop() {
+    running.store(false, std::memory_order_release);
+    wait();
+}
+
+void MarketDataParser::wait() {
+    if (producerThread.joinable()) {
+        producerThread.join();
+    }
+    if (consumerThread.joinable()) {
+        consumerThread.join();
+    }
+}
+
+bool MarketDataParser::processNext(MarketData& data) {
+    return dataQueue.pop(data);
+}
+
+ReplayStats MarketDataParser::stats() const {
+    return {
+        parsed.load(std::memory_order_relaxed),
+        pushed.load(std::memory_order_relaxed),
+        processed.load(std::memory_order_relaxed),
+        parse_errors.load(std::memory_order_relaxed),
+        sequence_gaps.load(std::memory_order_relaxed),
+        duplicates.load(std::memory_order_relaxed),
+        out_of_order.load(std::memory_order_relaxed),
+        queue_full_retries.load(std::memory_order_relaxed),
+    };
+}
+
+void MarketDataParser::replayData() {
+    Logger& logger = Logger::getInstance();
+    try {
+        setThreadAffinity(std::this_thread::get_id(), 0);
+    } catch (const std::exception& e) {
+        logger.log("Producer affinity skipped: " + std::string(e.what()));
+    }
+
+    std::ifstream input(config_.path);
+    if (!input.is_open()) {
+        logger.log("Failed to open market data file: " + std::string(config_.path), true);
+        running.store(false, std::memory_order_release);
+        producerDone.store(true, std::memory_order_release);
+        return;
+    }
+
+    std::unordered_map<SymbolKey, uint64_t, SymbolKeyHash> last_sequence_by_symbol;
+    last_sequence_by_symbol.reserve(64);
+    std::string line;
+    uint64_t line_number = 0;
+    bool has_previous_ts = false;
+    uint64_t previous_ts_exchange_ns = 0;
+    auto next_fixed_deadline = Clock::now();
+
+    while (running.load(std::memory_order_acquire) && std::getline(input, line)) {
+        ++line_number;
+        if (line.empty() || isHeader(line)) continue;
+
+        const auto fields = splitCsvLine(line);
+        MarketData data{};
+        const bool ok = parseExtendedMarketData(fields, data);
+        if (!ok) {
+            parse_errors.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+
+        parsed.fetch_add(1, std::memory_order_relaxed);
+
+        const SymbolKey symbol = makeSymbolKey(data.symbol);
+        const auto it = last_sequence_by_symbol.find(symbol);
+        if (it != last_sequence_by_symbol.end()) {
+            if (data.sequence == it->second) {
+                duplicates.fetch_add(1, std::memory_order_relaxed);
+            } else if (data.sequence < it->second) {
+                out_of_order.fetch_add(1, std::memory_order_relaxed);
+            } else if (data.sequence > it->second + 1) {
+                sequence_gaps.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (data.sequence > it->second) {
+                it->second = data.sequence;
+            }
+        } else {
+            last_sequence_by_symbol.emplace(symbol, data.sequence);
+        }
+
+        applyReplayPacing(
+            data,
+            config_.mode,
+            config_.fixed_rate_per_sec,
+            has_previous_ts,
+            previous_ts_exchange_ns,
+            next_fixed_deadline);
+
+        while (running.load(std::memory_order_acquire) && !dataQueue.push(data)) {
+            queue_full_retries.fetch_add(1, std::memory_order_relaxed);
+            std::this_thread::yield();
+        }
+        if (!running.load(std::memory_order_acquire)) {
+            break;
+        }
+        pushed.fetch_add(1, std::memory_order_relaxed);
+
+        if ((line_number & 0xFFFFF) == 0) {
+            logger.log("Replay progress lines=" + std::to_string(line_number) +
+                       " pushed=" + std::to_string(pushed.load(std::memory_order_relaxed)));
+        }
+    }
+
+    producerDone.store(true, std::memory_order_release);
+    running.store(false, std::memory_order_release);
+    logger.log("Producer replay finished, pushed=" + std::to_string(pushed.load(std::memory_order_relaxed)));
+}
+
+void MarketDataParser::processData() {
+    Logger& logger = Logger::getInstance();
+    try {
+        setThreadAffinity(std::this_thread::get_id(), 1);
+    } catch (const std::exception& e) {
+        logger.log("Consumer affinity skipped: " + std::string(e.what()));
+    }
+
+    uint64_t local_processed = 0;
+    size_t empty_count = 0;
+    const auto start = Clock::now();
+
+    while (running.load(std::memory_order_acquire) || !producerDone.load(std::memory_order_acquire)) {
+        MarketData data{};
+        if (dataQueue.pop(data)) {
+            ++local_processed;
+            empty_count = 0;
+            continue;
+        }
+
+        if (++empty_count < 10000) continue;
+        if (empty_count < 100000) {
+            std::this_thread::yield();
+            continue;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(20));
+        empty_count = 10000;
+    }
+
+    MarketData data{};
+    while (dataQueue.pop(data)) {
+        ++local_processed;
+    }
+
+    processed.store(local_processed, std::memory_order_relaxed);
+    const auto end = Clock::now();
+    const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
+    std::ostringstream oss;
+    oss << "Consumer processed " << local_processed << " messages in "
+        << micros / 1000.0 << " ms";
+    if (micros > 0) {
+        oss << ", " << (local_processed * 1000000.0 / micros) << " msg/sec";
+    }
+    logger.log(oss.str());
+}
