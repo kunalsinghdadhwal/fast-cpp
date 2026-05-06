@@ -3,7 +3,9 @@
 #include "types.h"
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstddef>
+#include <iomanip>
 #include <iostream>
 #include <mutex>
 #include <queue>
@@ -55,11 +57,32 @@ MarketData make_test_data(uint64_t sequence) {
     return data;
 }
 
-void print_result(const std::string& name, size_t iterations, std::chrono::microseconds duration) {
+struct BenchResult {
+    std::string name;
+    double ns_per_op = 0.0;
+    double ops_per_sec = 0.0;
+    double millis = 0.0;
+};
+
+BenchResult make_result(const std::string& name, size_t iterations, std::chrono::microseconds duration) {
     const auto micros = duration.count() > 0 ? duration.count() : 1;
-    std::cout << name << ": " << iterations << " items, "
-              << micros / 1000.0 << " ms, "
-              << (iterations * 1000000.0 / micros) << " items/sec\n";
+    BenchResult result{};
+    result.name = name;
+    result.millis = micros / 1000.0;
+    result.ops_per_sec = iterations * 1000000.0 / micros;
+    result.ns_per_op = micros * 1000.0 / iterations;
+    return result;
+}
+
+void print_result(const BenchResult& result, double baseline_ns = 0.0) {
+    std::cout << std::left << std::setw(34) << result.name
+              << " ns/op=" << std::right << std::setw(9) << std::fixed << std::setprecision(2) << result.ns_per_op
+              << " throughput=" << std::setw(12) << std::setprecision(0) << result.ops_per_sec << " ops/sec"
+              << " elapsed=" << std::setw(9) << std::setprecision(3) << result.millis << " ms";
+    if (baseline_ns > 0.0) {
+        std::cout << " speedup=" << std::setprecision(2) << (baseline_ns / result.ns_per_op) << "x";
+    }
+    std::cout << "\n";
 }
 
 class BoundedMpscQueue {
@@ -121,7 +144,7 @@ private:
 } // namespace
 
 struct Benchmark {
-    static void run_mutex_queue(size_t iterations) {
+    static BenchResult run_mutex_queue(size_t iterations) {
         std::queue<MarketData> queue;
         std::mutex mutex;
         std::atomic<size_t> processed{0};
@@ -160,10 +183,12 @@ struct Benchmark {
         prod.join();
         cons.join();
         const auto end = std::chrono::high_resolution_clock::now();
-        print_result("Mutex Queue", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start));
+        const BenchResult result = make_result("Mutex Queue", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start));
+        print_result(result);
+        return result;
     }
 
-    static void run_current_spsc_queue(size_t iterations) {
+    static BenchResult run_current_spsc_queue(size_t iterations, double baseline_ns) {
         MemoryPool pool(QueueCapacity);
         LockFreeQueue queue(QueueCapacity, pool);
         std::atomic<size_t> processed{0};
@@ -194,10 +219,12 @@ struct Benchmark {
         prod.join();
         cons.join();
         const auto end = std::chrono::high_resolution_clock::now();
-        print_result("Current SPSC Ring", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start));
+        const BenchResult result = make_result("Current SPSC Ring", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start));
+        print_result(result, baseline_ns);
+        return result;
     }
 
-    static void run_boost_spsc_queue(size_t iterations) {
+    static void run_boost_spsc_queue(size_t iterations, double baseline_ns) {
 #if HFT_HAS_BOOST_SPSC
         boost::lockfree::spsc_queue<MarketData, boost::lockfree::capacity<QueueCapacity>> queue;
         std::atomic<size_t> processed{0};
@@ -228,13 +255,13 @@ struct Benchmark {
         prod.join();
         cons.join();
         const auto end = std::chrono::high_resolution_clock::now();
-        print_result("Boost lockfree SPSC", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start));
+        print_result(make_result("Boost lockfree SPSC", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start)), baseline_ns);
 #else
         std::cout << "Boost lockfree SPSC: skipped (header not found)\n";
 #endif
     }
 
-    static void run_moodycamel_queue(size_t iterations) {
+    static void run_moodycamel_queue(size_t iterations, double baseline_ns) {
 #if HFT_HAS_MOODYCAMEL
         moodycamel::ConcurrentQueue<MarketData> queue(QueueCapacity);
         std::atomic<size_t> processed{0};
@@ -265,13 +292,13 @@ struct Benchmark {
         prod.join();
         cons.join();
         const auto end = std::chrono::high_resolution_clock::now();
-        print_result("MoodyCamel ConcurrentQueue", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start));
+        print_result(make_result("MoodyCamel ConcurrentQueue", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start)), baseline_ns);
 #else
         std::cout << "MoodyCamel ConcurrentQueue: skipped (header not found)\n";
 #endif
     }
 
-    static void run_bounded_mpsc_queue(size_t iterations, size_t producer_count) {
+    static void run_bounded_mpsc_queue(size_t iterations, size_t producer_count, double baseline_ns) {
         BoundedMpscQueue queue(QueueCapacity);
         std::atomic<size_t> produced{0};
         std::atomic<size_t> processed{0};
@@ -310,8 +337,8 @@ struct Benchmark {
         }
         cons.join();
         const auto end = std::chrono::high_resolution_clock::now();
-        print_result("Bounded MPSC Ring (" + std::to_string(producer_count) + " producers)", iterations,
-            std::chrono::duration_cast<std::chrono::microseconds>(end - start));
+        print_result(make_result("Bounded MPSC Ring (" + std::to_string(producer_count) + " producers)", iterations,
+            std::chrono::duration_cast<std::chrono::microseconds>(end - start)), baseline_ns);
     }
 
     static void run_allocation_benchmark(size_t iterations) {
@@ -321,7 +348,7 @@ struct Benchmark {
             delete data;
         }
         auto end = std::chrono::high_resolution_clock::now();
-        print_result("Standard Allocation", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start));
+        print_result(make_result("Standard Allocation", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start)));
 
         MemoryPool pool(iterations);
         start = std::chrono::high_resolution_clock::now();
@@ -330,18 +357,21 @@ struct Benchmark {
             pool.deallocate(data);
         }
         end = std::chrono::high_resolution_clock::now();
-        print_result("Memory Pool Allocation", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start));
+        print_result(make_result("Memory Pool Allocation", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start)));
     }
 };
 
-int main() {
-    const size_t iterations = 1'000'000;
+int main(int argc, char** argv) {
+    const size_t iterations = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1'000'000;
     std::cout << "sizeof(MarketData): " << sizeof(MarketData) << " bytes\n";
-    Benchmark::run_mutex_queue(iterations);
-    Benchmark::run_current_spsc_queue(iterations);
-    Benchmark::run_boost_spsc_queue(iterations);
-    Benchmark::run_moodycamel_queue(iterations);
-    Benchmark::run_bounded_mpsc_queue(iterations, 4);
+    std::cout << "iterations=" << iterations << " queue_capacity=" << QueueCapacity
+              << " boost_spsc=" << HFT_HAS_BOOST_SPSC
+              << " moodycamel=" << HFT_HAS_MOODYCAMEL << "\n";
+    const BenchResult mutex = Benchmark::run_mutex_queue(iterations);
+    Benchmark::run_current_spsc_queue(iterations, mutex.ns_per_op);
+    Benchmark::run_boost_spsc_queue(iterations, mutex.ns_per_op);
+    Benchmark::run_moodycamel_queue(iterations, mutex.ns_per_op);
+    Benchmark::run_bounded_mpsc_queue(iterations, 4, mutex.ns_per_op);
     Benchmark::run_allocation_benchmark(iterations);
     return 0;
 }
