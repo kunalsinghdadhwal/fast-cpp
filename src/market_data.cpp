@@ -1,6 +1,7 @@
 #include "market_data.h"
 #include "feature_engine.h"
 #include "logger.h"
+#include "strategy.h"
 #include "thread_affinity.h"
 #include <algorithm>
 #include <array>
@@ -179,7 +180,17 @@ MarketDataParser::MarketDataParser(ReplayConfig config)
       out_of_order(0),
       queue_full_retries(0),
       book_updates(0),
-      feature_updates(0) {}
+      feature_updates(0),
+      strategy_orders(0),
+      strategy_accepted(0),
+      strategy_rejected(0),
+      market_making_orders(0),
+      momentum_orders(0),
+      mean_reversion_orders(0),
+      imbalance_orders(0),
+      stale_rejects(0),
+      position_rejects(0),
+      net_position(0) {}
 
 MarketDataParser::~MarketDataParser() {
     stop();
@@ -223,6 +234,16 @@ ReplayStats MarketDataParser::stats() const {
         queue_full_retries.load(std::memory_order_relaxed),
         book_updates.load(std::memory_order_relaxed),
         feature_updates.load(std::memory_order_relaxed),
+        strategy_orders.load(std::memory_order_relaxed),
+        strategy_accepted.load(std::memory_order_relaxed),
+        strategy_rejected.load(std::memory_order_relaxed),
+        market_making_orders.load(std::memory_order_relaxed),
+        momentum_orders.load(std::memory_order_relaxed),
+        mean_reversion_orders.load(std::memory_order_relaxed),
+        imbalance_orders.load(std::memory_order_relaxed),
+        stale_rejects.load(std::memory_order_relaxed),
+        position_rejects.load(std::memory_order_relaxed),
+        net_position.load(std::memory_order_relaxed),
     };
 }
 
@@ -324,15 +345,22 @@ void MarketDataParser::processData() {
     const auto start = Clock::now();
     std::unordered_map<SymbolKey, SymbolState, SymbolKeyHash> symbol_state;
     symbol_state.reserve(64);
+    StrategyConfig strategy_config{};
+    RiskConfig risk_config{};
+    risk_config.simulated_latency_ns = strategy_config.simulated_latency_ns;
+    StrategySandbox sandbox(strategy_config, risk_config);
 
     while (running.load(std::memory_order_acquire) || !producerDone.load(std::memory_order_acquire)) {
         MarketData data{};
         if (dataQueue.pop(data)) {
-            SymbolState& state = symbol_state[makeSymbolKey(data.symbol)];
+            const SymbolKey symbol = makeSymbolKey(data.symbol);
+            SymbolState& state = symbol_state[symbol];
             state.book.apply(data);
             ++local_book_updates;
-            if (state.features.update(data, state.book).valid) {
+            const MarketFeatures features = state.features.update(data, state.book);
+            if (features.valid) {
                 ++local_feature_updates;
+                sandbox.onFeatures(symbol, data, state.book, features);
             }
             ++local_processed;
             empty_count = 0;
@@ -350,23 +378,41 @@ void MarketDataParser::processData() {
 
     MarketData data{};
     while (dataQueue.pop(data)) {
-        SymbolState& state = symbol_state[makeSymbolKey(data.symbol)];
+        const SymbolKey symbol = makeSymbolKey(data.symbol);
+        SymbolState& state = symbol_state[symbol];
         state.book.apply(data);
         ++local_book_updates;
-        if (state.features.update(data, state.book).valid) {
+        const MarketFeatures features = state.features.update(data, state.book);
+        if (features.valid) {
             ++local_feature_updates;
+            sandbox.onFeatures(symbol, data, state.book, features);
         }
         ++local_processed;
     }
 
+    const StrategyStats strategy_stats = sandbox.stats();
+    const RiskStats risk_stats = sandbox.riskStats();
     processed.store(local_processed, std::memory_order_relaxed);
     book_updates.store(local_book_updates, std::memory_order_relaxed);
     feature_updates.store(local_feature_updates, std::memory_order_relaxed);
+    strategy_orders.store(strategy_stats.generated, std::memory_order_relaxed);
+    strategy_accepted.store(strategy_stats.accepted, std::memory_order_relaxed);
+    strategy_rejected.store(strategy_stats.rejected, std::memory_order_relaxed);
+    market_making_orders.store(strategy_stats.market_making_orders, std::memory_order_relaxed);
+    momentum_orders.store(strategy_stats.momentum_orders, std::memory_order_relaxed);
+    mean_reversion_orders.store(strategy_stats.mean_reversion_orders, std::memory_order_relaxed);
+    imbalance_orders.store(strategy_stats.imbalance_orders, std::memory_order_relaxed);
+    stale_rejects.store(risk_stats.stale_rejects, std::memory_order_relaxed);
+    position_rejects.store(risk_stats.position_rejects + risk_stats.symbol_position_rejects, std::memory_order_relaxed);
+    net_position.store(risk_stats.net_position, std::memory_order_relaxed);
     const auto end = Clock::now();
     const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
     std::ostringstream oss;
     oss << "Consumer processed " << local_processed << " messages, book_updates="
-        << local_book_updates << ", feature_updates=" << local_feature_updates << " in "
+        << local_book_updates << ", feature_updates=" << local_feature_updates
+        << ", strategy_orders=" << strategy_stats.generated
+        << ", strategy_accepted=" << strategy_stats.accepted
+        << ", strategy_rejected=" << strategy_stats.rejected << " in "
         << micros / 1000.0 << " ms";
     if (micros > 0) {
         oss << ", " << (local_processed * 1000000.0 / micros) << " msg/sec";

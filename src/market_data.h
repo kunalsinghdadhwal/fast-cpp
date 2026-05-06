@@ -17,6 +17,16 @@ struct ReplayStats {
     uint64_t queue_full_retries = 0;
     uint64_t book_updates = 0;
     uint64_t feature_updates = 0;
+    uint64_t strategy_orders = 0;
+    uint64_t strategy_accepted = 0;
+    uint64_t strategy_rejected = 0;
+    uint64_t market_making_orders = 0;
+    uint64_t momentum_orders = 0;
+    uint64_t mean_reversion_orders = 0;
+    uint64_t imbalance_orders = 0;
+    uint64_t stale_rejects = 0;
+    uint64_t position_rejects = 0;
+    int64_t net_position = 0;
 };
 
 class MarketDataParser {
@@ -52,4 +62,14 @@ private:
     std::atomic<uint64_t> queue_full_retries;
     std::atomic<uint64_t> book_updates;
     std::atomic<uint64_t> feature_updates;
+    std::atomic<uint64_t> strategy_orders;
+    std::atomic<uint64_t> strategy_accepted;
+    std::atomic<uint64_t> strategy_rejected;
+    std::atomic<uint64_t> market_making_orders;
+    std::atomic<uint64_t> momentum_orders;
+    std::atomic<uint64_t> mean_reversion_orders;
+    std::atomic<uint64_t> imbalance_orders;
+    std::atomic<uint64_t> stale_rejects;
+    std::atomic<uint64_t> position_rejects;
+    std::atomic<int64_t> net_position;
 };

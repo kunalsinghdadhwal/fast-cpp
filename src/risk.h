@@ -100,8 +100,11 @@ private:
         }
         if (order.price <= 0) return RiskRejectReason::MaxOrderNotional;
 
-        const uint64_t age_ns = data.ts_recv_ns >= data.ts_exchange_ns
-            ? data.ts_recv_ns - data.ts_exchange_ns
+        const uint64_t check_ts_ns = order.effective_ts_ns > data.ts_recv_ns
+            ? order.effective_ts_ns
+            : data.ts_recv_ns;
+        const uint64_t age_ns = check_ts_ns >= data.ts_exchange_ns
+            ? check_ts_ns - data.ts_exchange_ns
             : 0;
         if (age_ns > config_.max_market_data_age_ns) {
             return RiskRejectReason::StaleMarketData;
