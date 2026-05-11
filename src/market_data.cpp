@@ -88,32 +88,65 @@ SymbolKey makeSymbolKey(const char* symbol) {
 }
 
 EventType parseEventType(std::string_view value) {
-    if (value == "QUOTE") return EventType::Quote;
-    if (value == "ADD") return EventType::Add;
-    if (value == "MODIFY") return EventType::Modify;
-    if (value == "CANCEL") return EventType::Cancel;
-    if (value == "TRADE") return EventType::Trade;
-    if (value == "SNAPSHOT") return EventType::Snapshot;
-    return EventType::Unknown;
+    if (value.empty()) return EventType::Unknown;
+    switch (value.front()) {
+        case 'A':
+            return value == "ADD" ? EventType::Add : EventType::Unknown;
+        case 'C':
+            return value == "CANCEL" ? EventType::Cancel : EventType::Unknown;
+        case 'M':
+            return value == "MODIFY" ? EventType::Modify : EventType::Unknown;
+        case 'Q':
+            return value == "QUOTE" ? EventType::Quote : EventType::Unknown;
+        case 'S':
+            return value == "SNAPSHOT" ? EventType::Snapshot : EventType::Unknown;
+        case 'T':
+            return value == "TRADE" ? EventType::Trade : EventType::Unknown;
+        default:
+            return EventType::Unknown;
+    }
 }
 
 Side parseSide(std::string_view value) {
-    if (value == "NONE") return Side::None;
-    if (value == "BID") return Side::Bid;
-    if (value == "ASK") return Side::Ask;
-    if (value == "BUY") return Side::Buy;
-    if (value == "SELL") return Side::Sell;
-    return Side::Unknown;
+    if (value.empty()) return Side::Unknown;
+    switch (value.front()) {
+        case 'A':
+            return value == "ASK" ? Side::Ask : Side::Unknown;
+        case 'B':
+            if (value == "BID") return Side::Bid;
+            if (value == "BUY") return Side::Buy;
+            return Side::Unknown;
+        case 'N':
+            return value == "NONE" ? Side::None : Side::Unknown;
+        case 'S':
+            return value == "SELL" ? Side::Sell : Side::Unknown;
+        default:
+            return Side::Unknown;
+    }
 }
 
 uint16_t parseFlags(std::string_view value) {
-    if (value == "REG") return 1u << 0;
-    if (value == "OPEN") return 1u << 1;
-    if (value == "CLOSE") return 1u << 2;
-    if (value == "ODDLOT") return 1u << 3;
-    if (value == "AUCTION") return 1u << 4;
-    if (value == "HALT_RESUME") return 1u << 5;
-    return 0;
+    if (value.empty()) return 0;
+    switch (value.front()) {
+        case 'A':
+            return value == "AUCTION" ? static_cast<uint16_t>(1u << 4) : 0;
+        case 'C':
+            return value == "CLOSE" ? static_cast<uint16_t>(1u << 2) : 0;
+        case 'H':
+            return value == "HALT_RESUME" ? static_cast<uint16_t>(1u << 5) : 0;
+        case 'O':
+            if (value == "OPEN") return 1u << 1;
+            if (value == "ODDLOT") return 1u << 3;
+            return 0;
+        case 'R':
+            return value == "REG" ? static_cast<uint16_t>(1u << 0) : 0;
+        default:
+            return 0;
+    }
+}
+
+bool isHeader(const std::string& line) {
+    return line.rfind("ts_exchange_ns", 0) == 0;
 }
 
 bool parseExtendedMarketData(const CsvFields& fields, MarketData& out) {
@@ -137,11 +170,6 @@ bool parseExtendedMarketData(const CsvFields& fields, MarketData& out) {
     data.flags = parseFlags(fields.values[15]);
     out = data;
     return data.event_type != EventType::Unknown && data.side != Side::Unknown;
-}
-
-bool isHeader(std::string_view line) {
-    return line.find("ts_exchange_ns") != std::string_view::npos ||
-           line.find("symbol") != std::string_view::npos;
 }
 
 void applyReplayPacing(
