@@ -19,5 +19,5 @@ add_executable(benchmark
     src/benchmark.cpp
     src/thread_affinity.cpp
 )
-target_include_directories(benchmark PRIVATE src)
+target_include_directories(benchmark PRIVATE src third_party/moodycamel)
 target_link_libraries(benchmark PRIVATE Threads::Threads numa)

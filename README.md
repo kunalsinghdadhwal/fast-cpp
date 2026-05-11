@@ -41,7 +41,7 @@ This project demonstrates low-latency, high-performance system design in C++ for
 - **Logger** (`src/logger.h`):
   - Async spdlog-backed file/console logger
 - **Benchmarking** (`src/benchmark.cpp`):
-  - Compares mutex queue vs. lock-free queue, and standard vs. pool allocation
+  - Compares mutex queue, current SPSC queue, MoodyCamel MPSC, bounded MPSC, and allocation paths
 - **Types** (`src/types.h`):
   - Shared data structures (e.g., `MarketData`)
 
@@ -102,7 +102,7 @@ make
 ```bash
 ./build/benchmark
 ```
-- Compares mutex queue, current SPSC ring, Boost SPSC if installed, MoodyCamel if installed, bounded MPSC ring, memory pool, and standard allocation
+- Compares mutex queue, current SPSC ring, Boost SPSC if installed, vendored MoodyCamel MPSC, bounded MPSC ring, memory pool, and standard allocation
 
 ## Further Improvements
 - **Error Handling & Robustness:**

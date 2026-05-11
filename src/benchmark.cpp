@@ -261,15 +261,25 @@ struct Benchmark {
 #endif
     }
 
-    static void run_moodycamel_queue(size_t iterations, double baseline_ns) {
+    static void run_moodycamel_queue(size_t iterations, size_t producer_count, double baseline_ns) {
 #if HFT_HAS_MOODYCAMEL
         moodycamel::ConcurrentQueue<MarketData> queue(QueueCapacity);
+        std::vector<moodycamel::ProducerToken> tokens;
+        tokens.reserve(producer_count);
+        for (size_t i = 0; i < producer_count; ++i) {
+            tokens.emplace_back(queue);
+        }
+        moodycamel::ConsumerToken consumer_token(queue);
+        std::atomic<size_t> produced{0};
         std::atomic<size_t> processed{0};
 
-        auto producer = [&]() {
-            for (size_t i = 0; i < iterations; ++i) {
-                MarketData data = make_test_data(i + 1);
-                while (!queue.enqueue(data)) {
+        auto producer = [&](size_t producer_index) {
+            moodycamel::ProducerToken& token = tokens[producer_index];
+            for (;;) {
+                const size_t index = produced.fetch_add(1, std::memory_order_relaxed);
+                if (index >= iterations) break;
+                MarketData data = make_test_data(index + 1);
+                while (!queue.enqueue(token, data)) {
                     std::this_thread::yield();
                 }
             }
@@ -278,7 +288,7 @@ struct Benchmark {
         auto consumer = [&]() {
             MarketData data;
             while (processed.load(std::memory_order_relaxed) < iterations) {
-                if (queue.try_dequeue(data)) {
+                if (queue.try_dequeue(consumer_token, data)) {
                     processed.fetch_add(1, std::memory_order_relaxed);
                 } else {
                     std::this_thread::yield();
@@ -287,12 +297,19 @@ struct Benchmark {
         };
 
         const auto start = std::chrono::high_resolution_clock::now();
-        std::thread prod(producer);
+        std::vector<std::thread> producers;
+        producers.reserve(producer_count);
+        for (size_t i = 0; i < producer_count; ++i) {
+            producers.emplace_back(producer, i);
+        }
         std::thread cons(consumer);
-        prod.join();
+        for (auto& prod : producers) {
+            prod.join();
+        }
         cons.join();
         const auto end = std::chrono::high_resolution_clock::now();
-        print_result(make_result("MoodyCamel ConcurrentQueue", iterations, std::chrono::duration_cast<std::chrono::microseconds>(end - start)), baseline_ns);
+        print_result(make_result("MoodyCamel MPSC (" + std::to_string(producer_count) + " producers)", iterations,
+            std::chrono::duration_cast<std::chrono::microseconds>(end - start)), baseline_ns);
 #else
         std::cout << "MoodyCamel ConcurrentQueue: skipped (header not found)\n";
 #endif
@@ -370,7 +387,7 @@ int main(int argc, char** argv) {
     const BenchResult mutex = Benchmark::run_mutex_queue(iterations);
     Benchmark::run_current_spsc_queue(iterations, mutex.ns_per_op);
     Benchmark::run_boost_spsc_queue(iterations, mutex.ns_per_op);
-    Benchmark::run_moodycamel_queue(iterations, mutex.ns_per_op);
+    Benchmark::run_moodycamel_queue(iterations, 4, mutex.ns_per_op);
     Benchmark::run_bounded_mpsc_queue(iterations, 4, mutex.ns_per_op);
     Benchmark::run_allocation_benchmark(iterations);
     return 0;
