@@ -19,6 +19,7 @@ enum class OrderLifecycleEvent : uint8_t {
 struct GatewayConfig {
     uint64_t exchange_latency_ns = 75000ULL;
     bool verbose = false;
+    bool fast_mode = true;
     uint64_t verbose_limit = 64;
 };
 
@@ -41,6 +42,11 @@ public:
     void submitAccepted(const OrderIntent& order) {
         const uint64_t order_id = ++next_order_id_;
         const uint32_t queue_position = queuePosition(order, order_id);
+        if (config_.fast_mode && !config_.verbose) {
+            submitAcceptedFast(order, queue_position);
+            return;
+        }
+
         recordQueuePosition(queue_position);
         emit(OrderLifecycleEvent::NewOrder, order, order_id, queue_position);
         emit(OrderLifecycleEvent::Ack, order, order_id, queue_position);
@@ -59,6 +65,11 @@ public:
 
     void submitRejected(const OrderIntent& order) {
         const uint64_t order_id = ++next_order_id_;
+        if (config_.fast_mode && !config_.verbose) {
+            submitRejectedFast(order);
+            return;
+        }
+
         emit(OrderLifecycleEvent::NewOrder, order, order_id, 0);
         emit(OrderLifecycleEvent::Reject, order, order_id, 0);
     }
@@ -91,13 +102,42 @@ private:
         }
     }
 
+    void observeNewOrderLatency(const OrderIntent& order) {
+        if (order.order_send_ts_ns >= order.decision_ts_ns) {
+            order_send_latency_.observe(order.order_send_ts_ns - order.decision_ts_ns);
+        }
+    }
+
+    void submitAcceptedFast(const OrderIntent& order, uint32_t queue_position) {
+        ++stats_.new_orders;
+        ++stats_.acked;
+        observeNewOrderLatency(order);
+        exchange_ack_latency_.observe(config_.exchange_latency_ns);
+        recordQueuePosition(queue_position);
+
+        if (order.style == OrderStyle::Aggressive || queue_position <= 25) {
+            ++stats_.fills;
+        } else if (queue_position <= 250) {
+            ++stats_.partial_fills;
+            ++stats_.replaces;
+            ++stats_.fills;
+        } else {
+            ++stats_.replaces;
+            ++stats_.cancels;
+        }
+    }
+
+    void submitRejectedFast(const OrderIntent& order) {
+        ++stats_.new_orders;
+        ++stats_.rejects;
+        observeNewOrderLatency(order);
+    }
+
     void emit(OrderLifecycleEvent event, const OrderIntent& order, uint64_t order_id, uint32_t queue_position) {
         switch (event) {
             case OrderLifecycleEvent::NewOrder:
                 ++stats_.new_orders;
-                if (order.order_send_ts_ns >= order.decision_ts_ns) {
-                    order_send_latency_.observe(order.order_send_ts_ns - order.decision_ts_ns);
-                }
+                observeNewOrderLatency(order);
                 break;
             case OrderLifecycleEvent::Ack:
                 ++stats_.acked;
