@@ -217,6 +217,8 @@ MarketDataParser::MarketDataParser(ReplayConfig config)
       strategy_orders(0),
       strategy_accepted(0),
       strategy_rejected(0),
+      strategy_pre_risk_skipped(0),
+      strategy_pre_risk_resized(0),
       market_making_orders(0),
       momentum_orders(0),
       mean_reversion_orders(0),
@@ -278,6 +280,8 @@ ReplayStats MarketDataParser::stats() const {
     result.strategy_orders = strategy_orders.load(std::memory_order_relaxed);
     result.strategy_accepted = strategy_accepted.load(std::memory_order_relaxed);
     result.strategy_rejected = strategy_rejected.load(std::memory_order_relaxed);
+    result.strategy_pre_risk_skipped = strategy_pre_risk_skipped.load(std::memory_order_relaxed);
+    result.strategy_pre_risk_resized = strategy_pre_risk_resized.load(std::memory_order_relaxed);
     result.market_making_orders = market_making_orders.load(std::memory_order_relaxed);
     result.momentum_orders = momentum_orders.load(std::memory_order_relaxed);
     result.mean_reversion_orders = mean_reversion_orders.load(std::memory_order_relaxed);
@@ -480,6 +484,8 @@ void MarketDataParser::processData() {
     strategy_orders.store(strategy_stats.generated, std::memory_order_relaxed);
     strategy_accepted.store(strategy_stats.accepted, std::memory_order_relaxed);
     strategy_rejected.store(strategy_stats.rejected, std::memory_order_relaxed);
+    strategy_pre_risk_skipped.store(strategy_stats.pre_risk_skipped, std::memory_order_relaxed);
+    strategy_pre_risk_resized.store(strategy_stats.pre_risk_resized, std::memory_order_relaxed);
     market_making_orders.store(strategy_stats.market_making_orders, std::memory_order_relaxed);
     momentum_orders.store(strategy_stats.momentum_orders, std::memory_order_relaxed);
     mean_reversion_orders.store(strategy_stats.mean_reversion_orders, std::memory_order_relaxed);

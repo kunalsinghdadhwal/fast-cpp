@@ -21,6 +21,8 @@ struct ReplayStats {
     uint64_t strategy_orders = 0;
     uint64_t strategy_accepted = 0;
     uint64_t strategy_rejected = 0;
+    uint64_t strategy_pre_risk_skipped = 0;
+    uint64_t strategy_pre_risk_resized = 0;
     uint64_t market_making_orders = 0;
     uint64_t momentum_orders = 0;
     uint64_t mean_reversion_orders = 0;
@@ -79,6 +81,8 @@ private:
     std::atomic<uint64_t> strategy_orders;
     std::atomic<uint64_t> strategy_accepted;
     std::atomic<uint64_t> strategy_rejected;
+    std::atomic<uint64_t> strategy_pre_risk_skipped;
+    std::atomic<uint64_t> strategy_pre_risk_resized;
     std::atomic<uint64_t> market_making_orders;
     std::atomic<uint64_t> momentum_orders;
     std::atomic<uint64_t> mean_reversion_orders;

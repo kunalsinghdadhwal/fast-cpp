@@ -52,6 +52,8 @@ int main(int argc, char** argv) {
               << " strategy_orders=" << stats.strategy_orders
               << " strategy_accepted=" << stats.strategy_accepted
               << " strategy_rejected=" << stats.strategy_rejected
+              << " strategy_pre_risk_skipped=" << stats.strategy_pre_risk_skipped
+              << " strategy_pre_risk_resized=" << stats.strategy_pre_risk_resized
               << " mm_orders=" << stats.market_making_orders
               << " momentum_orders=" << stats.momentum_orders
               << " mean_reversion_orders=" << stats.mean_reversion_orders

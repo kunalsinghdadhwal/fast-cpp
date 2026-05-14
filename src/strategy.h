@@ -26,6 +26,8 @@ struct StrategyStats {
     uint64_t generated = 0;
     uint64_t accepted = 0;
     uint64_t rejected = 0;
+    uint64_t pre_risk_skipped = 0;
+    uint64_t pre_risk_resized = 0;
     uint64_t market_making_orders = 0;
     uint64_t momentum_orders = 0;
     uint64_t mean_reversion_orders = 0;
@@ -223,7 +225,16 @@ public:
         uint64_t decision_ts_ns) {
         const OrderBatch batch = strategy_.generate(symbol, data, book, features, decision_ts_ns);
         for (size_t i = 0; i < batch.count; ++i) {
-            const OrderIntent& order = batch.orders[i];
+            OrderIntent order = batch.orders[i];
+            const int32_t admissible_qty = risk_.admissibleQuantity(order, data);
+            if (admissible_qty <= 0) {
+                ++stats_.pre_risk_skipped;
+                continue;
+            }
+            if (admissible_qty < order.quantity) {
+                order.quantity = admissible_qty;
+                ++stats_.pre_risk_resized;
+            }
             recordGenerated(order.strategy);
             const RiskRejectReason reject = risk_.submit(order, data);
             if (reject == RiskRejectReason::None) {

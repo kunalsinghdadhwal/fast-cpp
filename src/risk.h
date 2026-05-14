@@ -63,7 +63,9 @@ struct RiskStats {
 
 class RiskManager {
 public:
-    explicit RiskManager(RiskConfig config = {}) : config_(config) {}
+    explicit RiskManager(RiskConfig config = {}) : config_(config) {
+        symbols_.reserve(64);
+    }
 
     RiskRejectReason submit(const OrderIntent& order, const MarketData& data) {
         const RiskRejectReason reason = validate(order, data);
@@ -83,6 +85,41 @@ public:
 
     [[nodiscard]] const RiskStats& stats() const {
         return stats_;
+    }
+
+    [[nodiscard]] int32_t admissibleQuantity(const OrderIntent& order, const MarketData& data) const {
+        if (config_.kill_switch || order.quantity <= 0 || order.price <= 0) return 0;
+        if (order.quantity > config_.max_order_size) return 0;
+
+        const uint64_t check_ts_ns = order.effective_ts_ns > data.ts_recv_ns
+            ? order.effective_ts_ns
+            : data.ts_recv_ns;
+        const uint64_t age_ns = check_ts_ns >= data.ts_exchange_ns
+            ? check_ts_ns - data.ts_exchange_ns
+            : 0;
+        if (age_ns > config_.max_market_data_age_ns) return 0;
+
+        const int64_t max_notional_qty = config_.max_order_notional / order.price;
+        if (max_notional_qty <= 0) return 0;
+
+        const int64_t side_sign = isSellSide(order.side) ? -1 : 1;
+        const int64_t net_capacity = side_sign > 0
+            ? static_cast<int64_t>(config_.max_position) - net_position_
+            : static_cast<int64_t>(config_.max_position) + net_position_;
+        if (net_capacity <= 0) return 0;
+
+        const auto it = symbols_.find(order.symbol);
+        const int32_t current_symbol_pos = it != symbols_.end() ? it->second.position : 0;
+        const int64_t symbol_capacity = side_sign > 0
+            ? static_cast<int64_t>(config_.per_symbol_max_position) - current_symbol_pos
+            : static_cast<int64_t>(config_.per_symbol_max_position) + current_symbol_pos;
+        if (symbol_capacity <= 0) return 0;
+
+        int64_t quantity = order.quantity;
+        if (quantity > max_notional_qty) quantity = max_notional_qty;
+        if (quantity > net_capacity) quantity = net_capacity;
+        if (quantity > symbol_capacity) quantity = symbol_capacity;
+        return quantity > 0 ? static_cast<int32_t>(quantity) : 0;
     }
 
     void setKillSwitch(bool enabled) {
@@ -133,10 +170,14 @@ private:
     }
 
     static int32_t signedQuantity(const OrderIntent& order) {
-        if (order.side == Side::Sell || order.side == Side::Ask) {
+        if (isSellSide(order.side)) {
             return -order.quantity;
         }
         return order.quantity;
+    }
+
+    static bool isSellSide(Side side) {
+        return side == Side::Sell || side == Side::Ask;
     }
 
     void recordReject(RiskRejectReason reason) {

@@ -27,6 +27,7 @@ This project demonstrates low-latency, high-performance system design in C++ for
   - Defaults to top-signal selection to reduce per-feature order fanout on the hot path
 - **Risk Layer** (`src/risk.h`):
   - Enforces kill switch, max position, per-symbol position, max order size, max notional, and stale-data rejection
+  - Exposes pre-risk admissible sizing so strategy orders can be clipped or skipped before the reject path
 - **Order Gateway Simulator** (`src/order_gateway.h`):
   - Simulates NewOrder, Ack, PartialFill, Fill, Cancel, Reject, and Replace lifecycle events
   - Models exchange latency and deterministic queue position
