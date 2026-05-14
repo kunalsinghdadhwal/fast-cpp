@@ -33,6 +33,34 @@ struct SymbolState {
     FeatureEngine features;
 };
 
+class SymbolStateTable {
+public:
+    SymbolState& getOrCreate(const SymbolKey& key) {
+        const size_t start = SymbolKeyHash{}(key) & Mask;
+        for (size_t probe = 0; probe < Capacity; ++probe) {
+            const size_t slot = (start + probe) & Mask;
+            if (!occupied_[slot]) {
+                occupied_[slot] = true;
+                keys_[slot] = key;
+                return states_[slot];
+            }
+            if (keys_[slot] == key) {
+                return states_[slot];
+            }
+        }
+
+        return overflow_[key];
+    }
+
+private:
+    static constexpr size_t Capacity = 128;
+    static constexpr size_t Mask = Capacity - 1;
+    std::array<SymbolKey, Capacity> keys_{};
+    std::array<SymbolState, Capacity> states_{};
+    std::array<bool, Capacity> occupied_{};
+    std::unordered_map<SymbolKey, SymbolState, SymbolKeyHash> overflow_{};
+};
+
 std::string_view trim(std::string_view value) {
     while (!value.empty() && (value.front() == ' ' || value.front() == '\t' || value.front() == '\r')) {
         value.remove_prefix(1);
@@ -402,8 +430,7 @@ void MarketDataParser::processData() {
     uint64_t local_feature_updates = 0;
     size_t empty_count = 0;
     const auto start = Clock::now();
-    std::unordered_map<SymbolKey, SymbolState, SymbolKeyHash> symbol_state;
-    symbol_state.reserve(64);
+    SymbolStateTable symbol_state;
     StrategyConfig strategy_config{};
     RiskConfig risk_config{};
     risk_config.simulated_latency_ns = strategy_config.simulated_latency_ns;
@@ -426,7 +453,7 @@ void MarketDataParser::processData() {
             queue_latency.observe(data.local_dequeue_ns - data.local_enqueue_ns);
         }
         const SymbolKey symbol = makeSymbolKey(data.symbol);
-        SymbolState& state = symbol_state[symbol];
+        SymbolState& state = symbol_state.getOrCreate(symbol);
         state.book.apply(data);
         ++local_book_updates;
         const MarketFeatures features = state.features.update(data, state.book);
