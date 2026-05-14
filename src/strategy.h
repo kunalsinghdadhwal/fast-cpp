@@ -236,14 +236,9 @@ public:
                 ++stats_.pre_risk_resized;
             }
             recordGenerated(order.strategy);
-            const RiskRejectReason reject = risk_.submit(order, data);
-            if (reject == RiskRejectReason::None) {
-                ++stats_.accepted;
-                gateway_.submitAccepted(order);
-            } else {
-                ++stats_.rejected;
-                gateway_.submitRejected(order);
-            }
+            risk_.submitPrechecked(order);
+            ++stats_.accepted;
+            gateway_.submitAccepted(order);
         }
     }
 

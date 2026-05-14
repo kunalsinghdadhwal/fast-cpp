@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types.h"
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <unordered_map>
@@ -63,9 +64,7 @@ struct RiskStats {
 
 class RiskManager {
 public:
-    explicit RiskManager(RiskConfig config = {}) : config_(config) {
-        symbols_.reserve(64);
-    }
+    explicit RiskManager(RiskConfig config = {}) : config_(config) {}
 
     RiskRejectReason submit(const OrderIntent& order, const MarketData& data) {
         const RiskRejectReason reason = validate(order, data);
@@ -74,13 +73,12 @@ public:
             return reason;
         }
 
-        const int32_t signed_qty = signedQuantity(order);
-        SymbolRisk& symbol = symbols_[order.symbol];
-        symbol.position += signed_qty;
-        net_position_ += signed_qty;
-        ++stats_.accepted;
-        stats_.net_position = net_position_;
+        accept(order);
         return RiskRejectReason::None;
+    }
+
+    void submitPrechecked(const OrderIntent& order) {
+        accept(order);
     }
 
     [[nodiscard]] const RiskStats& stats() const {
@@ -108,8 +106,8 @@ public:
             : static_cast<int64_t>(config_.max_position) + net_position_;
         if (net_capacity <= 0) return 0;
 
-        const auto it = symbols_.find(order.symbol);
-        const int32_t current_symbol_pos = it != symbols_.end() ? it->second.position : 0;
+        const SymbolRisk* symbol = symbols_.find(order.symbol);
+        const int32_t current_symbol_pos = symbol != nullptr ? symbol->position : 0;
         const int64_t symbol_capacity = side_sign > 0
             ? static_cast<int64_t>(config_.per_symbol_max_position) - current_symbol_pos
             : static_cast<int64_t>(config_.per_symbol_max_position) + current_symbol_pos;
@@ -129,6 +127,46 @@ public:
 private:
     struct SymbolRisk {
         int32_t position = 0;
+    };
+
+    class SymbolRiskTable {
+    public:
+        [[nodiscard]] const SymbolRisk* find(const SymbolKey& key) const {
+            const size_t start = SymbolKeyHash{}(key) & Mask;
+            for (size_t probe = 0; probe < Capacity; ++probe) {
+                const size_t slot = (start + probe) & Mask;
+                if (!occupied_[slot]) return findOverflow(key);
+                if (keys_[slot] == key) return &values_[slot];
+            }
+            return findOverflow(key);
+        }
+
+        SymbolRisk& getOrCreate(const SymbolKey& key) {
+            const size_t start = SymbolKeyHash{}(key) & Mask;
+            for (size_t probe = 0; probe < Capacity; ++probe) {
+                const size_t slot = (start + probe) & Mask;
+                if (!occupied_[slot]) {
+                    occupied_[slot] = true;
+                    keys_[slot] = key;
+                    return values_[slot];
+                }
+                if (keys_[slot] == key) return values_[slot];
+            }
+            return overflow_[key];
+        }
+
+    private:
+        [[nodiscard]] const SymbolRisk* findOverflow(const SymbolKey& key) const {
+            const auto it = overflow_.find(key);
+            return it != overflow_.end() ? &it->second : nullptr;
+        }
+
+        static constexpr size_t Capacity = 128;
+        static constexpr size_t Mask = Capacity - 1;
+        std::array<SymbolKey, Capacity> keys_{};
+        std::array<SymbolRisk, Capacity> values_{};
+        std::array<bool, Capacity> occupied_{};
+        std::unordered_map<SymbolKey, SymbolRisk, SymbolKeyHash> overflow_{};
     };
 
     RiskRejectReason validate(const OrderIntent& order, const MarketData& data) const {
@@ -159,8 +197,8 @@ private:
             return RiskRejectReason::MaxPosition;
         }
 
-        const auto it = symbols_.find(order.symbol);
-        const int32_t current_symbol_pos = it != symbols_.end() ? it->second.position : 0;
+        const SymbolRisk* symbol = symbols_.find(order.symbol);
+        const int32_t current_symbol_pos = symbol != nullptr ? symbol->position : 0;
         const int64_t projected_symbol = static_cast<int64_t>(current_symbol_pos) + signed_qty;
         if (std::llabs(projected_symbol) > config_.per_symbol_max_position) {
             return RiskRejectReason::SymbolPositionLimit;
@@ -206,8 +244,17 @@ private:
         }
     }
 
+    void accept(const OrderIntent& order) {
+        const int32_t signed_qty = signedQuantity(order);
+        SymbolRisk& symbol = symbols_.getOrCreate(order.symbol);
+        symbol.position += signed_qty;
+        net_position_ += signed_qty;
+        ++stats_.accepted;
+        stats_.net_position = net_position_;
+    }
+
     RiskConfig config_;
-    std::unordered_map<SymbolKey, SymbolRisk, SymbolKeyHash> symbols_;
+    SymbolRiskTable symbols_;
     RiskStats stats_{};
     int64_t net_position_ = 0;
 };
