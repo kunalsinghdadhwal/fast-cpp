@@ -24,6 +24,7 @@ This project demonstrates low-latency, high-performance system design in C++ for
 - **Strategy Sandbox** (`src/strategy.h`):
   - Simulates market making, momentum, mean reversion, and imbalance-driven orders
   - Supports latency-aware backtest timestamps before risk checks
+  - Defaults to top-signal selection to reduce per-feature order fanout on the hot path
 - **Risk Layer** (`src/risk.h`):
   - Enforces kill switch, max position, per-symbol position, max order size, max notional, and stale-data rejection
 - **Order Gateway Simulator** (`src/order_gateway.h`):

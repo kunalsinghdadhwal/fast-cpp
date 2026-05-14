@@ -6,6 +6,7 @@
 #include "risk.h"
 #include "types.h"
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -18,6 +19,7 @@ struct StrategyConfig {
     double imbalance_threshold = 0.35;
     double mean_reversion_ticks = 3.0;
     uint64_t simulated_latency_ns = 50000ULL;
+    bool top_signal_only = true;
 };
 
 struct StrategyStats {
@@ -57,6 +59,11 @@ public:
         const BookMetrics metrics = book.metrics();
         if (!metrics.valid) return batch;
 
+        if (config_.top_signal_only) {
+            addTopSignal(symbol, data, metrics, features, decision_ts_ns, batch);
+            return batch;
+        }
+
         addMarketMaking(symbol, data, metrics, decision_ts_ns, batch);
         addMomentum(symbol, data, metrics, features, decision_ts_ns, batch);
         addMeanReversion(symbol, data, metrics, features, decision_ts_ns, batch);
@@ -69,6 +76,47 @@ public:
     }
 
 private:
+    void addTopSignal(
+        const SymbolKey& symbol,
+        const MarketData& data,
+        const BookMetrics& metrics,
+        const MarketFeatures& features,
+        uint64_t decision_ts_ns,
+        OrderBatch& batch) const {
+        const double momentum_score = std::abs(features.return_n_ticks) / config_.momentum_return_threshold;
+        const double imbalance_score = std::abs(features.imbalance) / config_.imbalance_threshold;
+        const double mean_reversion_threshold = static_cast<double>(config_.tick_size) * config_.mean_reversion_ticks;
+        const double mean_reversion_score = features.rolling_vwap > 0.0
+            ? std::abs(features.mid - features.rolling_vwap) / mean_reversion_threshold
+            : 0.0;
+
+        if (momentum_score >= imbalance_score && momentum_score >= mean_reversion_score && momentum_score >= 1.0) {
+            const Side side = features.return_n_ticks > 0.0 ? Side::Buy : Side::Sell;
+            const int64_t price = side == Side::Buy ? metrics.best_ask : metrics.best_bid;
+            batch.add(makeOrder(symbol, StrategyId::Momentum, OrderStyle::Aggressive,
+                side, price, config_.base_order_quantity, data, decision_ts_ns));
+            return;
+        }
+
+        if (imbalance_score >= mean_reversion_score && imbalance_score >= 1.0) {
+            const Side side = features.imbalance > 0.0 ? Side::Buy : Side::Sell;
+            const int64_t price = side == Side::Buy ? metrics.best_ask : metrics.best_bid;
+            batch.add(makeOrder(symbol, StrategyId::Imbalance, OrderStyle::Aggressive,
+                side, price, config_.base_order_quantity, data, decision_ts_ns));
+            return;
+        }
+
+        if (mean_reversion_score >= 1.0) {
+            const Side side = features.mid > features.rolling_vwap ? Side::Sell : Side::Buy;
+            const int64_t price = side == Side::Buy ? metrics.best_ask : metrics.best_bid;
+            batch.add(makeOrder(symbol, StrategyId::MeanReversion, OrderStyle::Aggressive,
+                side, price, config_.base_order_quantity, data, decision_ts_ns));
+            return;
+        }
+
+        addMarketMaking(symbol, data, metrics, decision_ts_ns, batch);
+    }
+
     void addMarketMaking(
         const SymbolKey& symbol,
         const MarketData& data,
