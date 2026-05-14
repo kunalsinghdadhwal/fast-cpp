@@ -410,45 +410,11 @@ void MarketDataParser::processData() {
     LatencyHistogram feed_latency;
     LatencyHistogram queue_latency;
     LatencyHistogram strategy_decision_latency;
+    constexpr size_t BatchSize = 64;
+    std::array<MarketData, BatchSize> batch{};
 
-    while (running.load(std::memory_order_acquire) || !producerDone.load(std::memory_order_acquire)) {
-        MarketData data{};
-        if (dataQueue.pop(data)) {
-            data.local_dequeue_ns = steadyNowNs();
-            if (data.ts_recv_ns >= data.ts_exchange_ns) {
-                feed_latency.observe(data.ts_recv_ns - data.ts_exchange_ns);
-            }
-            if (data.local_dequeue_ns >= data.local_enqueue_ns) {
-                queue_latency.observe(data.local_dequeue_ns - data.local_enqueue_ns);
-            }
-            const SymbolKey symbol = makeSymbolKey(data.symbol);
-            SymbolState& state = symbol_state[symbol];
-            state.book.apply(data);
-            ++local_book_updates;
-            const MarketFeatures features = state.features.update(data, state.book);
-            if (features.valid) {
-                ++local_feature_updates;
-                const uint64_t decision_ts_ns = steadyNowNs();
-                strategy_decision_latency.observe(decision_ts_ns - data.local_dequeue_ns);
-                sandbox.onFeatures(symbol, data, state.book, features, decision_ts_ns);
-            }
-            ++local_processed;
-            empty_count = 0;
-            continue;
-        }
-
-        if (++empty_count < 10000) continue;
-        if (empty_count < 100000) {
-            std::this_thread::yield();
-            continue;
-        }
-        std::this_thread::sleep_for(std::chrono::microseconds(20));
-        empty_count = 10000;
-    }
-
-    MarketData data{};
-    while (dataQueue.pop(data)) {
-        data.local_dequeue_ns = steadyNowNs();
+    auto process_message = [&](MarketData& data, uint64_t dequeue_ts_ns) {
+        data.local_dequeue_ns = dequeue_ts_ns;
         if (data.ts_recv_ns >= data.ts_exchange_ns) {
             feed_latency.observe(data.ts_recv_ns - data.ts_exchange_ns);
         }
@@ -467,6 +433,42 @@ void MarketDataParser::processData() {
             sandbox.onFeatures(symbol, data, state.book, features, decision_ts_ns);
         }
         ++local_processed;
+    };
+
+    while (running.load(std::memory_order_acquire) || !producerDone.load(std::memory_order_acquire)) {
+        size_t batch_count = 0;
+        while (batch_count < BatchSize && dataQueue.pop(batch[batch_count])) {
+            ++batch_count;
+        }
+
+        if (batch_count > 0) {
+            const uint64_t dequeue_ts_ns = steadyNowNs();
+            for (size_t i = 0; i < batch_count; ++i) {
+                process_message(batch[i], dequeue_ts_ns);
+            }
+            empty_count = 0;
+            continue;
+        }
+
+        if (++empty_count < 10000) continue;
+        if (empty_count < 100000) {
+            std::this_thread::yield();
+            continue;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(20));
+        empty_count = 10000;
+    }
+
+    for (;;) {
+        size_t batch_count = 0;
+        while (batch_count < BatchSize && dataQueue.pop(batch[batch_count])) {
+            ++batch_count;
+        }
+        if (batch_count == 0) break;
+        const uint64_t dequeue_ts_ns = steadyNowNs();
+        for (size_t i = 0; i < batch_count; ++i) {
+            process_message(batch[i], dequeue_ts_ns);
+        }
     }
 
     const StrategyStats strategy_stats = sandbox.stats();
