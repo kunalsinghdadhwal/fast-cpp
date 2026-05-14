@@ -410,7 +410,7 @@ void MarketDataParser::processData() {
     LatencyHistogram feed_latency;
     LatencyHistogram queue_latency;
     LatencyHistogram strategy_decision_latency;
-    constexpr size_t BatchSize = 64;
+    constexpr size_t BatchSize = 4;
     std::array<MarketData, BatchSize> batch{};
 
     auto process_message = [&](MarketData& data, uint64_t dequeue_ts_ns) {
