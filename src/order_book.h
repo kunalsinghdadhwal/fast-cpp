@@ -87,6 +87,7 @@ private:
     }
 
     void addOrder(const MarketData& data) {
+        reserveOrders();
         if (data.order_id != 0) {
             orders_[data.order_id] = {data.price, data.quantity, data.side};
         }
@@ -94,6 +95,7 @@ private:
     }
 
     void modifyOrder(const MarketData& data) {
+        reserveOrders();
         const auto it = orders_.find(data.order_id);
         if (it != orders_.end()) {
             updateSide(it->second.side, it->second.price, -it->second.quantity);
@@ -105,6 +107,7 @@ private:
     }
 
     void cancelOrder(const MarketData& data) {
+        reserveOrders();
         const auto it = orders_.find(data.order_id);
         if (it != orders_.end()) {
             updateSide(it->second.side, it->second.price, -it->second.quantity);
@@ -204,7 +207,15 @@ private:
         sortLevels(levels, descending);
     }
 
+    void reserveOrders() {
+        if (orders_reserved_) return;
+        orders_.max_load_factor(0.7F);
+        orders_.reserve(32768);
+        orders_reserved_ = true;
+    }
+
     std::array<PriceLevel, 3> bids_{};
     std::array<PriceLevel, 3> asks_{};
     std::unordered_map<uint64_t, OrderEntry> orders_;
+    bool orders_reserved_ = false;
 };
