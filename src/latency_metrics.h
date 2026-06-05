@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstdint>
+#include <iomanip>
+#include <sstream>
 #include <string>
 
 struct LatencySummary {
@@ -71,14 +73,30 @@ private:
     long double sum_ns_ = 0.0L;
 };
 
+inline std::string formatLatencyTableHeader() {
+    std::ostringstream oss;
+    oss << std::left << std::setw(20) << "metric"
+        << std::right << std::setw(12) << "count"
+        << std::setw(12) << "min"
+        << std::setw(12) << "mean"
+        << std::setw(12) << "p50"
+        << std::setw(12) << "p95"
+        << std::setw(12) << "p99"
+        << std::setw(12) << "p999"
+        << std::setw(12) << "max";
+    return oss.str();
+}
+
 inline std::string formatLatencySummary(const char* name, const LatencySummary& summary) {
-    return std::string(name) +
-        "{count=" + std::to_string(summary.count) +
-        ",min=" + std::to_string(summary.min_ns) +
-        ",mean=" + std::to_string(summary.mean_ns) +
-        ",p50=" + std::to_string(summary.p50_ns) +
-        ",p95=" + std::to_string(summary.p95_ns) +
-        ",p99=" + std::to_string(summary.p99_ns) +
-        ",p999=" + std::to_string(summary.p999_ns) +
-        ",max=" + std::to_string(summary.max_ns) + "}";
+    std::ostringstream oss;
+    oss << std::left << std::setw(20) << name
+        << std::right << std::setw(12) << summary.count
+        << std::setw(12) << summary.min_ns
+        << std::setw(12) << summary.mean_ns
+        << std::setw(12) << summary.p50_ns
+        << std::setw(12) << summary.p95_ns
+        << std::setw(12) << summary.p99_ns
+        << std::setw(12) << summary.p999_ns
+        << std::setw(12) << summary.max_ns;
+    return oss.str();
 }

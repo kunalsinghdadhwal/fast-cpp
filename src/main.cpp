@@ -27,15 +27,7 @@ void printSignedCounter(const char* name, int64_t value) {
 }
 
 void printLatency(const char* name, const LatencySummary& summary) {
-    std::cout << "  " << std::left << std::setw(28) << name
-              << "count=" << summary.count
-              << " min=" << summary.min_ns
-              << " mean=" << summary.mean_ns
-              << " p50=" << summary.p50_ns
-              << " p95=" << summary.p95_ns
-              << " p99=" << summary.p99_ns
-              << " p999=" << summary.p999_ns
-              << " max=" << summary.max_ns << "\n";
+    std::cout << "  " << formatLatencySummary(name, summary) << "\n";
 }
 
 } // namespace
@@ -98,6 +90,7 @@ int main(int argc, char** argv) {
     printCounter("max_queue_position", stats.gateway_max_queue_position);
 
     std::cout << "\nLatency (ns)\n";
+    std::cout << "  " << formatLatencyTableHeader() << "\n";
     printLatency("feed", stats.feed_latency);
     printLatency("queue", stats.queue_latency);
     printLatency("decision", stats.strategy_decision_latency);

@@ -550,5 +550,12 @@ void MarketDataParser::processData() {
     if (micros > 0) {
         oss << ", " << (local_processed * 1000000.0 / micros) << " msg/sec";
     }
+    oss << "\nLatency (ns)\n  " << formatLatencyTableHeader()
+        << "\n  " << formatLatencySummary("feed", feed_latency_summary)
+        << "\n  " << formatLatencySummary("queue", queue_latency_summary)
+        << "\n  " << formatLatencySummary("decision", strategy_decision_latency_summary)
+        << "\n  " << formatLatencySummary("strategy_pipeline", strategy_pipeline_latency_summary)
+        << "\n  " << formatLatencySummary("order_send", order_send_latency_summary)
+        << "\n  " << formatLatencySummary("exchange_ack", exchange_ack_latency_summary);
     logger.log(oss.str());
 }
