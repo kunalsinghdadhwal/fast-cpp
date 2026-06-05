@@ -42,7 +42,7 @@ public:
     }
 
 private:
-    static constexpr uint64_t BucketWidthNs = 1000;
+    static constexpr uint64_t BucketWidthNs = 100;
     static constexpr size_t BucketCount = 65536;
 
     static size_t bucketFor(uint64_t ns) {

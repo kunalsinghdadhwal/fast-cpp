@@ -328,6 +328,7 @@ ReplayStats MarketDataParser::stats() const {
     result.feed_latency = feed_latency_summary;
     result.queue_latency = queue_latency_summary;
     result.strategy_decision_latency = strategy_decision_latency_summary;
+    result.strategy_pipeline_latency = strategy_pipeline_latency_summary;
     result.order_send_latency = order_send_latency_summary;
     result.exchange_ack_latency = exchange_ack_latency_summary;
     return result;
@@ -441,6 +442,7 @@ void MarketDataParser::processData() {
     LatencyHistogram feed_latency;
     LatencyHistogram queue_latency;
     LatencyHistogram strategy_decision_latency;
+    LatencyHistogram strategy_pipeline_latency;
     constexpr size_t BatchSize = 4;
     std::array<MarketData, BatchSize> batch{};
 
@@ -462,6 +464,8 @@ void MarketDataParser::processData() {
             const uint64_t decision_ts_ns = steadyNowNs();
             strategy_decision_latency.observe(decision_ts_ns - data.local_dequeue_ns);
             sandbox.onFeatures(symbol, data, state.book, features, decision_ts_ns);
+            const uint64_t strategy_done_ts_ns = steadyNowNs();
+            strategy_pipeline_latency.observe(strategy_done_ts_ns - decision_ts_ns);
         }
         ++local_processed;
     };
@@ -531,6 +535,7 @@ void MarketDataParser::processData() {
     feed_latency_summary = feed_latency.summary();
     queue_latency_summary = queue_latency.summary();
     strategy_decision_latency_summary = strategy_decision_latency.summary();
+    strategy_pipeline_latency_summary = strategy_pipeline_latency.summary();
     order_send_latency_summary = sandbox.orderSendLatency();
     exchange_ack_latency_summary = sandbox.exchangeAckLatency();
     const auto end = Clock::now();

@@ -41,6 +41,7 @@ struct ReplayStats {
     LatencySummary feed_latency;
     LatencySummary queue_latency;
     LatencySummary strategy_decision_latency;
+    LatencySummary strategy_pipeline_latency;
     LatencySummary order_send_latency;
     LatencySummary exchange_ack_latency;
 };
@@ -101,6 +102,7 @@ private:
     LatencySummary feed_latency_summary;
     LatencySummary queue_latency_summary;
     LatencySummary strategy_decision_latency_summary;
+    LatencySummary strategy_pipeline_latency_summary;
     LatencySummary order_send_latency_summary;
     LatencySummary exchange_ack_latency_summary;
 };

@@ -1,6 +1,7 @@
 #include "market_data.h"
 #include "logger.h"
 #include <cstring>
+#include <iomanip>
 #include <iostream>
 #include <string>
 
@@ -15,6 +16,26 @@ ReplayMode parseMode(const std::string& value) {
 void printUsage(const char* program) {
     std::cout << "Usage: " << program
               << " [path=data/mock_market_data.csv] [mode=max|fixed|realtime] [fixed_rate_per_sec] [verbose]\n";
+}
+
+void printCounter(const char* name, uint64_t value) {
+    std::cout << "  " << std::left << std::setw(28) << name << value << "\n";
+}
+
+void printSignedCounter(const char* name, int64_t value) {
+    std::cout << "  " << std::left << std::setw(28) << name << value << "\n";
+}
+
+void printLatency(const char* name, const LatencySummary& summary) {
+    std::cout << "  " << std::left << std::setw(28) << name
+              << "count=" << summary.count
+              << " min=" << summary.min_ns
+              << " mean=" << summary.mean_ns
+              << " p50=" << summary.p50_ns
+              << " p95=" << summary.p95_ns
+              << " p99=" << summary.p99_ns
+              << " p999=" << summary.p999_ns
+              << " max=" << summary.max_ns << "\n";
 }
 
 } // namespace
@@ -38,42 +59,50 @@ int main(int argc, char** argv) {
     Logger::getInstance().flush();
 
     const ReplayStats stats = parser.stats();
-    std::cout << "Replay complete\n"
-              << "parsed=" << stats.parsed
-              << " pushed=" << stats.pushed
-              << " processed=" << stats.processed
-              << " parse_errors=" << stats.parse_errors
-              << " gaps=" << stats.sequence_gaps
-              << " duplicates=" << stats.duplicates
-              << " out_of_order=" << stats.out_of_order
-              << " queue_full_retries=" << stats.queue_full_retries
-              << " book_updates=" << stats.book_updates
-              << " feature_updates=" << stats.feature_updates
-              << " strategy_orders=" << stats.strategy_orders
-              << " strategy_accepted=" << stats.strategy_accepted
-              << " strategy_rejected=" << stats.strategy_rejected
-              << " strategy_pre_risk_skipped=" << stats.strategy_pre_risk_skipped
-              << " strategy_pre_risk_resized=" << stats.strategy_pre_risk_resized
-              << " mm_orders=" << stats.market_making_orders
-              << " momentum_orders=" << stats.momentum_orders
-              << " mean_reversion_orders=" << stats.mean_reversion_orders
-              << " imbalance_orders=" << stats.imbalance_orders
-              << " stale_rejects=" << stats.stale_rejects
-              << " position_rejects=" << stats.position_rejects
-              << " net_position=" << stats.net_position
-              << " gateway_new=" << stats.gateway_new_orders
-              << " gateway_ack=" << stats.gateway_acks
-              << " gateway_partial=" << stats.gateway_partial_fills
-              << " gateway_fill=" << stats.gateway_fills
-              << " gateway_cancel=" << stats.gateway_cancels
-              << " gateway_reject=" << stats.gateway_rejects
-              << " gateway_replace=" << stats.gateway_replaces
-              << " gateway_max_qpos=" << stats.gateway_max_queue_position
-              << "\n";
-    std::cout << formatLatencySummary("feed_latency_ns", stats.feed_latency) << "\n"
-              << formatLatencySummary("queue_latency_ns", stats.queue_latency) << "\n"
-              << formatLatencySummary("strategy_decision_latency_ns", stats.strategy_decision_latency) << "\n"
-              << formatLatencySummary("order_send_latency_ns", stats.order_send_latency) << "\n"
-              << formatLatencySummary("exchange_ack_latency_ns", stats.exchange_ack_latency) << "\n";
+    std::cout << "\nReplay complete\n\n";
+
+    std::cout << "Replay Health\n";
+    printCounter("parsed", stats.parsed);
+    printCounter("pushed", stats.pushed);
+    printCounter("processed", stats.processed);
+    printCounter("parse_errors", stats.parse_errors);
+    printCounter("sequence_gaps", stats.sequence_gaps);
+    printCounter("duplicates", stats.duplicates);
+    printCounter("out_of_order", stats.out_of_order);
+    printCounter("queue_full_retries", stats.queue_full_retries);
+    printCounter("book_updates", stats.book_updates);
+    printCounter("feature_updates", stats.feature_updates);
+
+    std::cout << "\nStrategy / Risk\n";
+    printCounter("strategy_orders", stats.strategy_orders);
+    printCounter("strategy_accepted", stats.strategy_accepted);
+    printCounter("strategy_rejected", stats.strategy_rejected);
+    printCounter("pre_risk_skipped", stats.strategy_pre_risk_skipped);
+    printCounter("pre_risk_resized", stats.strategy_pre_risk_resized);
+    printCounter("market_making_orders", stats.market_making_orders);
+    printCounter("momentum_orders", stats.momentum_orders);
+    printCounter("mean_reversion_orders", stats.mean_reversion_orders);
+    printCounter("imbalance_orders", stats.imbalance_orders);
+    printCounter("stale_rejects", stats.stale_rejects);
+    printCounter("position_rejects", stats.position_rejects);
+    printSignedCounter("net_position", stats.net_position);
+
+    std::cout << "\nGateway\n";
+    printCounter("new", stats.gateway_new_orders);
+    printCounter("ack", stats.gateway_acks);
+    printCounter("partial_fill", stats.gateway_partial_fills);
+    printCounter("fill", stats.gateway_fills);
+    printCounter("cancel", stats.gateway_cancels);
+    printCounter("reject", stats.gateway_rejects);
+    printCounter("replace", stats.gateway_replaces);
+    printCounter("max_queue_position", stats.gateway_max_queue_position);
+
+    std::cout << "\nLatency (ns)\n";
+    printLatency("feed", stats.feed_latency);
+    printLatency("queue", stats.queue_latency);
+    printLatency("decision", stats.strategy_decision_latency);
+    printLatency("strategy_pipeline", stats.strategy_pipeline_latency);
+    printLatency("order_send", stats.order_send_latency);
+    printLatency("exchange_ack", stats.exchange_ack_latency);
     return 0;
 }
